@@ -3,7 +3,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/Tauri-2.0-24C8DB?logo=tauri)](https://v2.tauri.app/)
 [![Platform](https://img.shields.io/badge/Windows-11-0078D6?logo=windows)](https://www.microsoft.com/windows)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 **Jesse** — лёгкий локальный AI-напарник для Windows 11 на базе **Rust** и **Tauri 2.0**. Работает с любыми сторонними LLM-шлюзами и локальными моделями, умеет править файлы на диске с визуальным diff, запускать команды в терминале и подключать MCP-серверы.
 
@@ -114,7 +114,8 @@ jesse/
 ├── .gitignore
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
-├── LICENSE                       # MIT
+├── LICENSE                       # Apache 2.0
+├── NOTICE
 ├── README.md
 └── TASK.md                       # ТЗ для агентской разработки
 ```
@@ -123,4 +124,4 @@ jesse/
 
 ## Лицензия
 
-Проект распространяется под лицензией [MIT](LICENSE).
+Проект распространяется под лицензией [Apache 2.0](LICENSE).
