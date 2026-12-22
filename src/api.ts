@@ -1,0 +1,60 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AppSettings,
+  ChatSummary,
+  McpServerStatus,
+  ModelProfile,
+  ProfileInput,
+  ProviderProtocol,
+  StoredMessage,
+} from "./types";
+
+export const api = {
+  listProfiles: () => invoke<ModelProfile[]>("list_profiles"),
+  saveProfile: (input: ProfileInput) =>
+    invoke<ModelProfile>("save_profile", { input }),
+  deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
+  setActiveProfile: (id: string) =>
+    invoke<void>("set_active_profile", { id }),
+  fetchProviderModels: (
+    protocol: ProviderProtocol,
+    baseUrl: string,
+    apiKey: string
+  ) =>
+    invoke<string[]>("fetch_provider_models", { protocol, baseUrl, apiKey }),
+
+  listChats: () => invoke<ChatSummary[]>("list_chats"),
+  createChat: (title?: string, workspacePath?: string | null) =>
+    invoke<ChatSummary>("create_chat", {
+      title: title ?? null,
+      workspacePath: workspacePath ?? null,
+    }),
+  deleteChat: (id: string) => invoke<void>("delete_chat", { id }),
+  updateChatWorkspace: (id: string, workspacePath: string | null) =>
+    invoke<void>("update_chat_workspace", { id, workspacePath }),
+  getChatMessages: (chatId: string) =>
+    invoke<StoredMessage[]>("get_chat_messages", { chatId }),
+
+  sendMessage: (
+    chatId: string,
+    content: string,
+    autoApproveEdits = false
+  ) =>
+    invoke<void>("send_message", {
+      chatId,
+      content,
+      autoApproveEdits,
+    }),
+  readAttachedFile: (workspace: string, path: string) =>
+    invoke<string>("read_attached_file", { workspace, path }),
+  cancelGeneration: () => invoke<void>("cancel_generation"),
+  respondToolApproval: (approvalId: string, approved: boolean) =>
+    invoke<void>("respond_tool_approval", { approvalId, approved }),
+
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) =>
+    invoke<void>("save_settings", { settings }),
+  reloadMcpServers: (configJson: string) =>
+    invoke<McpServerStatus[]>("reload_mcp_servers", { configJson }),
+  getMcpStatus: () => invoke<McpServerStatus[]>("get_mcp_status"),
+};

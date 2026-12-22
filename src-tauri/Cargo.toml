@@ -1,0 +1,28 @@
+[package]
+name = "jesse"
+version = "0.1.0"
+description = "Лёгкий локальный AI-напарник для Windows 11 на базе Rust и Tauri 2.0"
+authors = ["Jesse Contributors"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "jesse_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3"
+async-trait = "0.1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+walkdir = "2"

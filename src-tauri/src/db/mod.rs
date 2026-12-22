@@ -1,0 +1,540 @@
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProfile {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub is_active: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSummary {
+    pub id: String,
+    pub title: String,
+    pub workspace_path: Option<String>,
+    pub profile_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMessage {
+    pub id: String,
+    pub chat_id: String,
+    pub role: String,
+    pub content: String,
+    pub tool_calls_json: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub tool_name: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub theme: String,
+    pub mcp_config: String,
+    pub shell: String,
+    pub auto_approve_reads: bool,
+    pub system_prompt: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_string(),
+            mcp_config: "{\n  \"mcpServers\": {}\n}".to_string(),
+            shell: "powershell".to_string(),
+            auto_approve_reads: true,
+            system_prompt: "Ты — Jesse, опытный локальный AI-напарник для разработки и системного администрирования на Windows 11. Отвечай на русском языке, кратко и по делу. Используй доступные инструменты для чтения и правки файлов в рабочей папке, запуска команд в терминале и вызова MCP-инструментов.".to_string(),
+        }
+    }
+}
+
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+impl Database {
+    pub fn open(db_path: &Path) -> Result<Self, String> {
+        if let Some(parent) = db_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Не удалось создать папку данных: {e}"))?;
+        }
+        let conn =
+            Connection::open(db_path).map_err(|e| format!("Не удалось открыть SQLite: {e}"))?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS profiles (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                api_key TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS chats (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                workspace_path TEXT,
+                profile_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                tool_calls_json TEXT,
+                tool_call_id TEXT,
+                tool_name TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            ",
+        )
+        .map_err(|e| format!("Ошибка инициализации схемы SQLite: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_profiles(&self) -> Result<Vec<ModelProfile>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at
+                 FROM profiles ORDER BY created_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ModelProfile {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    protocol: row.get(2)?,
+                    base_url: row.get(3)?,
+                    api_key: row.get(4)?,
+                    model: row.get(5)?,
+                    is_active: row.get::<_, i64>(6)? != 0,
+                    created_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            list.push(item.map_err(|e| e.to_string())?);
+        }
+        Ok(list)
+    }
+
+    pub fn get_active_profile(&self) -> Result<Option<ModelProfile>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at
+                 FROM profiles WHERE is_active = 1 LIMIT 1",
+            )
+            .map_err(|e| e.to_string())?;
+
+        stmt.query_row([], |row| {
+            Ok(ModelProfile {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                protocol: row.get(2)?,
+                base_url: row.get(3)?,
+                api_key: row.get(4)?,
+                model: row.get(5)?,
+                is_active: row.get::<_, i64>(6)? != 0,
+                created_at: row.get(7)?,
+            })
+        })
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn get_profile_by_id(&self, id: &str) -> Result<Option<ModelProfile>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at
+                 FROM profiles WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+
+        stmt.query_row(params![id], |row| {
+            Ok(ModelProfile {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                protocol: row.get(2)?,
+                base_url: row.get(3)?,
+                api_key: row.get(4)?,
+                model: row.get(5)?,
+                is_active: row.get::<_, i64>(6)? != 0,
+                created_at: row.get(7)?,
+            })
+        })
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn save_profile(&self, input: ProfileInput) -> Result<ModelProfile, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().to_rfc3339();
+        let trimmed_url = input.base_url.trim().trim_end_matches('/').to_string();
+
+        if let Some(existing_id) = input.id.filter(|s| !s.is_empty()) {
+            conn.execute(
+                "UPDATE profiles SET name = ?1, protocol = ?2, base_url = ?3, api_key = ?4, model = ?5 WHERE id = ?6",
+                params![
+                    input.name.trim(),
+                    input.protocol,
+                    trimmed_url,
+                    input.api_key.trim(),
+                    input.model.trim(),
+                    existing_id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            drop(conn);
+            return self
+                .get_profile_by_id(&existing_id)?
+                .ok_or_else(|| "Профиль не найден после обновления".to_string());
+        }
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        let is_active = if count == 0 { 1 } else { 0 };
+        let id = Uuid::new_v4().to_string();
+
+        conn.execute(
+            "INSERT INTO profiles (id, name, protocol, base_url, api_key, model, is_active, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                input.name.trim(),
+                input.protocol,
+                trimmed_url,
+                input.api_key.trim(),
+                input.model.trim(),
+                is_active,
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(ModelProfile {
+            id,
+            name: input.name.trim().to_string(),
+            protocol: input.protocol,
+            base_url: trimmed_url,
+            api_key: input.api_key.trim().to_string(),
+            model: input.model.trim().to_string(),
+            is_active: is_active != 0,
+            created_at: now,
+        })
+    }
+
+    pub fn set_active_profile(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("UPDATE profiles SET is_active = 0", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("UPDATE profiles SET is_active = 1 WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_profile(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM profiles WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        // Ensure at least one profile remains active if any exist
+        let active_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM profiles WHERE is_active = 1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if active_count == 0 {
+            conn.execute(
+                "UPDATE profiles SET is_active = 1 WHERE id = (SELECT id FROM profiles ORDER BY created_at ASC LIMIT 1)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn list_chats(&self) -> Result<Vec<ChatSummary>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, workspace_path, profile_id, created_at, updated_at
+                 FROM chats ORDER BY updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ChatSummary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    workspace_path: row.get(2)?,
+                    profile_id: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            list.push(item.map_err(|e| e.to_string())?);
+        }
+        Ok(list)
+    }
+
+    pub fn get_chat(&self, id: &str) -> Result<Option<ChatSummary>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, workspace_path, profile_id, created_at, updated_at
+                 FROM chats WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        stmt.query_row(params![id], |row| {
+            Ok(ChatSummary {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                workspace_path: row.get(2)?,
+                profile_id: row.get(3)?,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        })
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn create_chat(&self, title: Option<String>, workspace_path: Option<String>) -> Result<ChatSummary, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let chat_title = title.unwrap_or_else(|| "Новый чат".to_string());
+
+        conn.execute(
+            "INSERT INTO chats (id, title, workspace_path, profile_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+            params![id, chat_title, workspace_path, now, now],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(ChatSummary {
+            id,
+            title: chat_title,
+            workspace_path,
+            profile_id: None,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_chat(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM chats WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn update_chat_workspace(&self, id: &str, workspace_path: Option<String>) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE chats SET workspace_path = ?1, updated_at = ?2 WHERE id = ?3",
+            params![workspace_path, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn update_chat_title_if_default(&self, id: &str, new_title: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE chats SET title = ?1, updated_at = ?2 WHERE id = ?3 AND title = 'Новый чат'",
+            params![new_title, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_chat_messages(&self, chat_id: &str) -> Result<Vec<StoredMessage>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, chat_id, role, content, tool_calls_json, tool_call_id, tool_name, created_at
+                 FROM messages WHERE chat_id = ?1 ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![chat_id], |row| {
+                Ok(StoredMessage {
+                    id: row.get(0)?,
+                    chat_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                    tool_calls_json: row.get(4)?,
+                    tool_call_id: row.get(5)?,
+                    tool_name: row.get(6)?,
+                    created_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            list.push(item.map_err(|e| e.to_string())?);
+        }
+        Ok(list)
+    }
+
+    pub fn add_message(
+        &self,
+        chat_id: &str,
+        role: &str,
+        content: &str,
+        tool_calls_json: Option<&str>,
+        tool_call_id: Option<&str>,
+        tool_name: Option<&str>,
+    ) -> Result<StoredMessage, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        conn.execute(
+            "INSERT INTO messages (id, chat_id, role, content, tool_calls_json, tool_call_id, tool_name, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, chat_id, role, content, tool_calls_json, tool_call_id, tool_name, now],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "UPDATE chats SET updated_at = ?1 WHERE id = ?2",
+            params![now, chat_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(StoredMessage {
+            id,
+            chat_id: chat_id.to_string(),
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls_json: tool_calls_json.map(|s| s.to_string()),
+            tool_call_id: tool_call_id.map(|s| s.to_string()),
+            tool_name: tool_name.map(|s| s.to_string()),
+            created_at: now,
+        })
+    }
+
+    pub fn get_settings(&self) -> Result<AppSettings, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut settings = AppSettings::default();
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM settings")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+
+        for row in rows {
+            let (k, v) = row.map_err(|e| e.to_string())?;
+            match k.as_str() {
+                "theme" => settings.theme = v,
+                "mcp_config" => settings.mcp_config = v,
+                "shell" => settings.shell = v,
+                "auto_approve_reads" => settings.auto_approve_reads = v == "true",
+                "system_prompt" => settings.system_prompt = v,
+                _ => {}
+            }
+        }
+        Ok(settings)
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let pairs = [
+            ("theme", settings.theme.as_str()),
+            ("mcp_config", settings.mcp_config.as_str()),
+            ("shell", settings.shell.as_str()),
+            (
+                "auto_approve_reads",
+                if settings.auto_approve_reads {
+                    "true"
+                } else {
+                    "false"
+                },
+            ),
+            ("system_prompt", settings.system_prompt.as_str()),
+        ];
+
+        for (k, v) in pairs {
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![k, v],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}

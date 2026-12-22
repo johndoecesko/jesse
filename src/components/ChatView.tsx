@@ -1,0 +1,467 @@
+import React, { useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Paperclip,
+  Send,
+  Square,
+  Terminal,
+  Wrench,
+  X,
+} from "lucide-react";
+import type { ApprovalRequest, ModelProfile, StoredMessage } from "../types";
+import { api } from "../api";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+import { ApprovalCard } from "./ApprovalCard";
+import { JesseLogo } from "./JesseLogo";
+
+export interface AttachedFile {
+  path: string;
+  name: string;
+  content: string;
+}
+
+interface ChatViewProps {
+  messages: StoredMessage[];
+  streamingText: string;
+  isGenerating: boolean;
+  pendingApprovals: ApprovalRequest[];
+  errorText: string | null;
+  activeProfile: ModelProfile | null;
+  workspacePath: string | null;
+  onSendMessage: (text: string, attachments: AttachedFile[]) => void;
+  onCancel: () => void;
+  onRespondApproval: (approvalId: string, approved: boolean) => void;
+  onOpenSettings: (tab?: "profiles" | "mcp" | "general") => void;
+}
+
+function summarizeQuietTool(
+  toolName: string,
+  content: string,
+  prevToolCallsJson?: string | null,
+  toolCallId?: string | null
+): string {
+  let pathHint = "";
+  if (prevToolCallsJson && toolCallId) {
+    try {
+      const calls = JSON.parse(prevToolCallsJson) as Array<{
+        id: string;
+        arguments: string;
+      }>;
+      const match = calls.find((c) => c.id === toolCallId);
+      if (match) {
+        const args = JSON.parse(match.arguments) as Record<string, unknown>;
+        if (typeof args.path === "string") pathHint = args.path;
+        else if (typeof args.query === "string") pathHint = `"${args.query}"`;
+      }
+    } catch {
+      // ignore parse errors
+    }
+  }
+
+  const linesCount = content ? content.split("\n").length : 0;
+  switch (toolName) {
+    case "read_file":
+      return `Прочитан ${pathHint || "файл"} · ${linesCount} строк`;
+    case "list_dir":
+      return `Просмотрена папка ${pathHint || "."} · ${linesCount} записей`;
+    case "search_files":
+      return `Поиск ${pathHint || ""} · ${linesCount} совпадений`;
+    default:
+      return `${toolName}`;
+  }
+}
+
+const QuietToolPill: React.FC<{
+  msg: StoredMessage;
+  prevToolCallsJson?: string | null;
+}> = ({ msg, prevToolCallsJson }) => {
+  const [expanded, setExpanded] = useState(false);
+  const label = summarizeQuietTool(
+    msg.toolName ?? "tool",
+    msg.content,
+    prevToolCallsJson,
+    msg.toolCallId
+  );
+
+  return (
+    <div className="my-1.5">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex h-8 w-full items-center justify-between rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          )}
+          <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <span className="truncate font-mono text-[12px]">{label}</span>
+        </span>
+      </button>
+      {expanded && (
+        <pre className="mt-1 max-h-60 overflow-auto rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-terminal)] p-3 font-mono text-[12px] text-[var(--text-secondary)] whitespace-pre-wrap">
+          {msg.content}
+        </pre>
+      )}
+    </div>
+  );
+};
+
+const TerminalResultCard: React.FC<{ msg: StoredMessage }> = ({ msg }) => {
+  const [expanded, setExpanded] = useState(true);
+  const exitMatch = msg.content.match(/Код выхода:\s*(-?\d+)/);
+  const exitCode = exitMatch ? Number(exitMatch[1]) : null;
+  const isOk = exitCode === 0;
+
+  return (
+    <div className="my-2 overflow-hidden rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2 text-xs"
+      >
+        <span className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
+          <Terminal className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span>Терминал</span>
+        </span>
+        <div className="flex items-center gap-2">
+          {exitCode !== null && (
+            <span
+              className={`rounded-[4px] px-1.5 py-0.5 font-mono text-[11px] ${
+                isOk
+                  ? "bg-[var(--success-bg)] text-[var(--success)]"
+                  : "bg-[var(--danger-bg)] text-[var(--danger)]"
+              }`}
+            >
+              exit {exitCode}
+            </span>
+          )}
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+          )}
+        </div>
+      </button>
+      {expanded && (
+        <pre className="max-h-[260px] overflow-auto bg-[var(--bg-terminal)] p-3 font-mono text-[12px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap">
+          {msg.content}
+        </pre>
+      )}
+    </div>
+  );
+};
+
+const GenericToolCard: React.FC<{ msg: StoredMessage }> = ({ msg }) => {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <div className="my-1.5">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex h-8 w-full items-center justify-between rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          )}
+          <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <span className="truncate font-mono text-[12px]">
+            {msg.toolName ?? "tool"}
+          </span>
+        </span>
+      </button>
+      {expanded && (
+        <pre className="mt-1 max-h-60 overflow-auto rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-terminal)] p-3 font-mono text-[12px] text-[var(--text-secondary)] whitespace-pre-wrap">
+          {msg.content}
+        </pre>
+      )}
+    </div>
+  );
+};
+
+export const ChatView: React.FC<ChatViewProps> = ({
+  messages,
+  streamingText,
+  isGenerating,
+  pendingApprovals,
+  errorText,
+  activeProfile,
+  workspacePath,
+  onSendMessage,
+  onCancel,
+  onRespondApproval,
+  onOpenSettings,
+}) => {
+  const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<AttachedFile[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, streamingText, pendingApprovals, errorText]);
+
+  // Auto-grow textarea up to 200px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+  }, [input]);
+
+  const handleAttachFile = async () => {
+    setAttachError(null);
+    if (!workspacePath) {
+      setAttachError("Сначала выберите рабочую папку (Workspace) в сайдбаре.");
+      return;
+    }
+    const selected = await open({
+      multiple: true,
+      defaultPath: workspacePath,
+      title: "Прикрепить файл из проекта",
+    });
+    if (!selected) return;
+    const paths = Array.isArray(selected) ? selected : [selected];
+
+    for (const fullPath of paths) {
+      try {
+        const content = await api.readAttachedFile(workspacePath, fullPath);
+        const name = fullPath.split(/[/\\]+/).pop() ?? fullPath;
+        setAttachments((prev) => {
+          if (prev.some((a) => a.path === fullPath)) return prev;
+          return [...prev, { path: fullPath, name, content }];
+        });
+      } catch (err) {
+        setAttachError(String(err));
+      }
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = input.trim();
+    if ((!trimmed && attachments.length === 0) || isGenerating) return;
+    const currentAttachments = [...attachments];
+    setInput("");
+    setAttachments([]);
+    setAttachError(null);
+    onSendMessage(trimmed, currentAttachments);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit(e);
+    }
+  };
+
+  return (
+    <div className="flex flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      {/* Message feed */}
+      <div className="flex-1 overflow-y-auto px-6 py-6">
+        <div className="mx-auto max-w-3xl space-y-4">
+          {messages.length === 0 && !streamingText && (
+            <div className="flex flex-col items-center justify-center py-24 text-center">
+              <JesseLogo size={52} className="mb-4" />
+              <h2 className="text-lg font-semibold text-[var(--text-primary)]">
+                Привет! Я Jesse
+              </h2>
+              <p className="mt-1.5 max-w-md text-sm text-[var(--text-secondary)]">
+                Локальный AI-напарник для работы с кодом, файлами, терминалом
+                Windows и MCP-серверами.
+              </p>
+              {!activeProfile && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings("profiles")}
+                  className="mt-5 rounded-[6px] bg-[var(--accent)] px-4 py-2 text-xs font-medium text-[var(--accent-foreground)] hover:bg-[var(--accent-hover)]"
+                >
+                  Подключить шлюз / модель
+                </button>
+              )}
+            </div>
+          )}
+
+          {messages.map((msg, idx) => {
+            if (msg.role === "tool") {
+              const name = msg.toolName ?? "";
+              if (
+                name === "read_file" ||
+                name === "list_dir" ||
+                name === "search_files"
+              ) {
+                // Find preceding assistant message with toolCallsJson
+                let prevToolCallsJson: string | null = null;
+                for (let j = idx - 1; j >= 0; j--) {
+                  if (messages[j].role === "assistant") {
+                    prevToolCallsJson = messages[j].toolCallsJson;
+                    break;
+                  }
+                }
+                return (
+                  <QuietToolPill
+                    key={msg.id}
+                    msg={msg}
+                    prevToolCallsJson={prevToolCallsJson}
+                  />
+                );
+              }
+              if (name === "run_terminal") {
+                return <TerminalResultCard key={msg.id} msg={msg} />;
+              }
+              return <GenericToolCard key={msg.id} msg={msg} />;
+            }
+
+            const isUser = msg.role === "user";
+            if (!isUser && !msg.content.trim()) {
+              return null;
+            }
+
+            if (isUser) {
+              return (
+                <div
+                  key={msg.id}
+                  className="rounded-[8px] border border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] px-4 py-3 text-[14px] text-[var(--text-primary)]"
+                >
+                  <div className="whitespace-pre-wrap break-words">
+                    {msg.content}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div key={msg.id} className="py-1 text-[14px]">
+                <MarkdownRenderer content={msg.content} />
+              </div>
+            );
+          })}
+
+          {/* Streaming assistant output directly on bg-canvas */}
+          {streamingText && (
+            <div className="py-1 text-[14px]">
+              <MarkdownRenderer content={streamingText} />
+            </div>
+          )}
+
+          {/* Pending approvals */}
+          {pendingApprovals.map((req) => (
+            <ApprovalCard
+              key={req.approvalId}
+              request={req}
+              onRespond={onRespondApproval}
+            />
+          ))}
+
+          {/* Error banner */}
+          {errorText && (
+            <div className="flex items-start gap-2.5 rounded-[8px] border border-[var(--danger)]/40 bg-[var(--danger-bg)] p-3.5 text-xs text-[var(--danger)]">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="break-words">{errorText}</div>
+            </div>
+          )}
+
+          <div ref={endRef} />
+        </div>
+      </div>
+
+      {/* Input Dock */}
+      <div className="px-6 pb-5 pt-2">
+        <form
+          onSubmit={handleSubmit}
+          className="mx-auto max-w-3xl rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)]"
+        >
+          {/* Attached files chips */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] px-3 py-2">
+              {attachments.map((file) => (
+                <span
+                  key={file.path}
+                  className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+                >
+                  <FileText className="h-3 w-3 text-[var(--accent)]" />
+                  <span>{file.name}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachments((prev) =>
+                        prev.filter((a) => a.path !== file.path)
+                      )
+                    }
+                    className="text-[var(--text-muted)] hover:text-[var(--danger)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {attachError && (
+            <div className="border-b border-[var(--border-subtle)] bg-[var(--danger-bg)] px-3 py-1.5 text-xs text-[var(--danger)]">
+              {attachError}
+            </div>
+          )}
+
+          <textarea
+            ref={textareaRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            rows={2}
+            placeholder="Напишите задачу для Jesse..."
+            className="max-h-[200px] min-h-[52px] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+          />
+
+          {/* Bottom bar inside Input Dock */}
+          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2">
+            <button
+              type="button"
+              onClick={handleAttachFile}
+              className="inline-flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+              <span>Прикрепить файл из проекта</span>
+            </button>
+
+            <div className="flex items-center gap-3">
+              <span className="hidden text-[11px] text-[var(--text-muted)] sm:inline">
+                Enter — отправить · Shift+Enter — строка
+              </span>
+              {isGenerating ? (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--danger)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  <span>Стоп</span>
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim() && attachments.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-foreground)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Отправить</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
