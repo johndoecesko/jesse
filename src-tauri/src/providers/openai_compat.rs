@@ -13,15 +13,22 @@ pub struct OpenAiCompatProvider {
     base_url: String,
     api_key: String,
     model: String,
+    options: crate::context::Options,
 }
 
 impl OpenAiCompatProvider {
-    pub fn new(base_url: String, api_key: String, model: String) -> Self {
+    pub fn new(
+        base_url: String,
+        api_key: String,
+        model: String,
+        options: crate::context::Options,
+    ) -> Self {
         Self {
             client: Client::new(),
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
             model,
+            options,
         }
     }
 }
@@ -115,9 +122,16 @@ impl LlmProvider for OpenAiCompatProvider {
         let mut body = json!({
             "model": self.model,
             "messages": api_messages,
+            "max_tokens": self.options.max_output,
             "stream": true
         });
 
+        if self.options.request_usage {
+            body["stream_options"] = json!({"include_usage":true});
+        }
+        if let Some(t) = self.options.temperature {
+            body["temperature"] = json!(t);
+        }
         if !tools.is_empty() {
             let formatted_tools: Vec<Value> = tools
                 .into_iter()
@@ -135,7 +149,11 @@ impl LlmProvider for OpenAiCompatProvider {
             body["tools"] = Value::Array(formatted_tools);
         }
 
-        let mut req = self.client.post(&url).json(&body);
+        let mut req = self
+            .client
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(self.options.timeout))
+            .json(&body);
         if !self.api_key.trim().is_empty() {
             req = req.bearer_auth(self.api_key.trim());
         }
@@ -170,6 +188,19 @@ impl LlmProvider for OpenAiCompatProvider {
                     continue;
                 };
 
+                if let Some(error) = val
+                    .get("error")
+                    .and_then(|v| v.get("message"))
+                    .and_then(Value::as_str)
+                {
+                    return Err(error.to_owned());
+                }
+                if let Some(usage) = val.get("usage") {
+                    let _ = tx.send(StreamChunk::Usage(
+                        usage["prompt_tokens"].as_u64(),
+                        usage["completion_tokens"].as_u64(),
+                    ));
+                }
                 if let Some(choices) = val.get("choices").and_then(|c| c.as_array()) {
                     if let Some(choice) = choices.first() {
                         if let Some(delta) = choice.get("delta") {
@@ -180,16 +211,16 @@ impl LlmProvider for OpenAiCompatProvider {
                             }
                             if let Some(tcs) = delta.get("tool_calls").and_then(|t| t.as_array()) {
                                 for tc in tcs {
-                                    let index = tc
-                                        .get("index")
-                                        .and_then(|i| i.as_u64())
-                                        .unwrap_or(0) as usize;
+                                    let index =
+                                        tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0)
+                                            as usize;
                                     let entry = tool_calls_map.entry(index).or_default();
                                     if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                                         entry.id.push_str(id);
                                     }
                                     if let Some(func) = tc.get("function") {
-                                        if let Some(name) = func.get("name").and_then(|v| v.as_str())
+                                        if let Some(name) =
+                                            func.get("name").and_then(|v| v.as_str())
                                         {
                                             entry.name.push_str(name);
                                         }

@@ -122,6 +122,9 @@ async fn run_chat_turn_inner(
     auto_approve_edits: bool,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
+    if matches!(user_text.trim(), "/compact" | "/restore") {
+        return state.db.compact(chat_id, user_text.trim() == "/restore");
+    }
     let profile = state.db.get_active_profile()?.ok_or_else(|| {
         "Не выбран активный профиль модели. Откройте Настройки → Профили моделей.".to_string()
     })?;
@@ -131,6 +134,7 @@ async fn run_chat_turn_inner(
         .get_chat(chat_id)?
         .ok_or_else(|| "Чат не найден".to_string())?;
 
+    let mut usage = chat.usage;
     let settings = state.db.get_settings()?;
 
     // Save user message & auto-title
@@ -148,6 +152,10 @@ async fn run_chat_turn_inner(
     let tools = build_tool_definitions(&state.mcp, workspace.is_some()).await;
 
     let mut sys_prompt = settings.system_prompt.clone();
+    if !profile.options.prompt.trim().is_empty() {
+        sys_prompt.push_str("\n\n");
+        sys_prompt.push_str(&profile.options.prompt);
+    }
     if let Some(ws) = workspace {
         sys_prompt.push_str(&format!("\n\nАктивная рабочая папка (Workspace): {ws}"));
     } else {
@@ -178,9 +186,16 @@ async fn run_chat_turn_inner(
             })
             .collect();
 
+        let plan = crate::context::plan(
+            api_messages,
+            &sys_prompt,
+            &tools,
+            &profile.options,
+            chat.compact_before,
+        )?;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let stream_fut =
-            provider.stream_chat(api_messages, tools.clone(), Some(sys_prompt.clone()), tx);
+            provider.stream_chat(plan.messages, tools.clone(), Some(sys_prompt.clone()), tx);
 
         let stream_fut = async move {
             tokio::select! {
@@ -192,6 +207,7 @@ async fn run_chat_turn_inner(
         let chat_id_owned = chat_id.to_string();
 
         let collect_fut = async move {
+            let (mut measured_in, mut measured_out) = (None, None);
             let mut full_text = String::new();
             let mut tool_calls = Vec::new();
             while let Some(chunk) = rx.recv().await {
@@ -209,13 +225,51 @@ async fn run_chat_turn_inner(
                     StreamChunk::ToolCall(tc) => {
                         tool_calls.push(tc);
                     }
+                    StreamChunk::Usage(i, o) => {
+                        measured_in = i.or(measured_in);
+                        measured_out = o.or(measured_out);
+                    }
                     StreamChunk::Done => break,
                 }
             }
-            (full_text, tool_calls)
+            (full_text, tool_calls, measured_in, measured_out)
         };
 
-        let (stream_res, (assistant_text, tool_calls)) = tokio::join!(stream_fut, collect_fut);
+        let (stream_res, (assistant_text, tool_calls, measured_in, measured_out)) =
+            tokio::join!(stream_fut, collect_fut);
+        if (stream_res.is_ok() && !cancel.is_cancelled())
+            || !assistant_text.is_empty()
+            || measured_in.is_some()
+        {
+            let input = measured_in.unwrap_or(plan.input);
+            let output = measured_out.unwrap_or_else(|| {
+                crate::context::estimate(&assistant_text)
+                    + tool_calls
+                        .iter()
+                        .map(|tc| {
+                            crate::context::estimate(&tc.arguments)
+                                + crate::context::estimate(&tc.name)
+                        })
+                        .sum::<u64>()
+            });
+            usage.input = usage.input.saturating_add(input);
+            usage.output = usage.output.saturating_add(output);
+            usage.estimated |= measured_in.is_none() || measured_out.is_none();
+            usage.last_cost = profile.options.cost(input, output);
+            usage.cost = if usage.requests == 0 {
+                usage.last_cost
+            } else {
+                usage
+                    .cost
+                    .zip(usage.last_cost)
+                    .map(|(prev, inc)| prev + inc)
+            };
+            usage.requests += 1;
+            usage.last_input = input;
+            usage.window = profile.options.window;
+            usage.omitted = plan.omitted;
+            state.db.save_usage(chat_id, &usage)?;
+        }
         stream_res?;
 
         if cancel.is_cancelled() {

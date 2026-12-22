@@ -1,3 +1,4 @@
+use crate::context::{Options, Usage};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,8 @@ pub struct ModelProfile {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    #[serde(default)]
+    pub options: Options,
     pub is_active: bool,
     pub created_at: String,
 }
@@ -27,6 +30,8 @@ pub struct ProfileInput {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    #[serde(default)]
+    pub options: Options,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,6 +41,8 @@ pub struct ChatSummary {
     pub title: String,
     pub workspace_path: Option<String>,
     pub profile_id: Option<String>,
+    pub usage: Usage,
+    pub compact_before: usize,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -73,6 +80,18 @@ impl Default for AppSettings {
             system_prompt: "Ты — Jesse, опытный локальный AI-напарник для разработки и системного администрирования на Windows 11. Отвечай на русском языке, кратко и по делу. Используй доступные инструменты для чтения и правки файлов в рабочей папке, запуска команд в терминале и вызова MCP-инструментов.".to_string(),
         }
     }
+}
+
+fn from_json<T: serde::de::DeserializeOwned + Default>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    let Some(value) = row.get::<_, Option<String>>(index)? else {
+        return Ok(T::default());
+    };
+    serde_json::from_str(&value).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
 pub struct Database {
@@ -139,6 +158,26 @@ impl Database {
             ",
         )
         .map_err(|e| format!("Ошибка инициализации схемы SQLite: {e}"))?;
+        for (table, name, column) in [
+            ("profiles", "options", "TEXT NOT NULL DEFAULT '{}'"),
+            ("chats", "usage", "TEXT"),
+            ("chats", "compact_before", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !conn
+                .query_row::<bool, _, _>(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                    params![table, name],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?
+            {
+                conn.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN {name} {column}"),
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
         Ok(())
     }
 
@@ -146,7 +185,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at
+                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at, options
                  FROM profiles ORDER BY created_at ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -162,6 +201,7 @@ impl Database {
                     model: row.get(5)?,
                     is_active: row.get::<_, i64>(6)? != 0,
                     created_at: row.get(7)?,
+                    options: from_json(row, 8)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -177,7 +217,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at
+                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at, options
                  FROM profiles WHERE is_active = 1 LIMIT 1",
             )
             .map_err(|e| e.to_string())?;
@@ -192,6 +232,7 @@ impl Database {
                 model: row.get(5)?,
                 is_active: row.get::<_, i64>(6)? != 0,
                 created_at: row.get(7)?,
+                options: from_json(row, 8)?,
             })
         })
         .optional()
@@ -202,7 +243,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at
+                "SELECT id, name, protocol, base_url, api_key, model, is_active, created_at, options
                  FROM profiles WHERE id = ?1",
             )
             .map_err(|e| e.to_string())?;
@@ -217,6 +258,7 @@ impl Database {
                 model: row.get(5)?,
                 is_active: row.get::<_, i64>(6)? != 0,
                 created_at: row.get(7)?,
+                options: from_json(row, 8)?,
             })
         })
         .optional()
@@ -226,18 +268,20 @@ impl Database {
     pub fn save_profile(&self, input: ProfileInput) -> Result<ModelProfile, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let now = Utc::now().to_rfc3339();
+        input.options.validate()?;
+        let options = serde_json::to_string(&input.options).map_err(|e| e.to_string())?;
         let trimmed_url = input.base_url.trim().trim_end_matches('/').to_string();
 
         if let Some(existing_id) = input.id.filter(|s| !s.is_empty()) {
             conn.execute(
-                "UPDATE profiles SET name = ?1, protocol = ?2, base_url = ?3, api_key = ?4, model = ?5 WHERE id = ?6",
+                "UPDATE profiles SET name = ?1, protocol = ?2, base_url = ?3, api_key = ?4, model = ?5, options = ?7 WHERE id = ?6",
                 params![
                     input.name.trim(),
                     input.protocol,
                     trimmed_url,
                     input.api_key.trim(),
                     input.model.trim(),
-                    existing_id
+                    existing_id, options
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -254,8 +298,8 @@ impl Database {
         let id = Uuid::new_v4().to_string();
 
         conn.execute(
-            "INSERT INTO profiles (id, name, protocol, base_url, api_key, model, is_active, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO profiles (id, name, protocol, base_url, api_key, model, is_active, created_at, options)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 id,
                 input.name.trim(),
@@ -264,7 +308,7 @@ impl Database {
                 input.api_key.trim(),
                 input.model.trim(),
                 is_active,
-                now
+                now, options
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -277,6 +321,7 @@ impl Database {
             api_key: input.api_key.trim().to_string(),
             model: input.model.trim().to_string(),
             is_active: is_active != 0,
+            options: input.options,
             created_at: now,
         })
     }
@@ -285,8 +330,11 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("UPDATE profiles SET is_active = 0", [])
             .map_err(|e| e.to_string())?;
-        conn.execute("UPDATE profiles SET is_active = 1 WHERE id = ?1", params![id])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE profiles SET is_active = 1 WHERE id = ?1",
+            params![id],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -316,7 +364,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, title, workspace_path, profile_id, created_at, updated_at
+                "SELECT id, title, workspace_path, profile_id, created_at, updated_at, usage, compact_before
                  FROM chats ORDER BY updated_at DESC",
             )
             .map_err(|e| e.to_string())?;
@@ -330,6 +378,8 @@ impl Database {
                     profile_id: row.get(3)?,
                     created_at: row.get(4)?,
                     updated_at: row.get(5)?,
+                    usage: from_json(row, 6)?,
+                    compact_before: row.get(7)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -345,7 +395,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, title, workspace_path, profile_id, created_at, updated_at
+                "SELECT id, title, workspace_path, profile_id, created_at, updated_at, usage, compact_before
                  FROM chats WHERE id = ?1",
             )
             .map_err(|e| e.to_string())?;
@@ -357,13 +407,19 @@ impl Database {
                 profile_id: row.get(3)?,
                 created_at: row.get(4)?,
                 updated_at: row.get(5)?,
+                usage: from_json(row, 6)?,
+                compact_before: row.get(7)?,
             })
         })
         .optional()
         .map_err(|e| e.to_string())
     }
 
-    pub fn create_chat(&self, title: Option<String>, workspace_path: Option<String>) -> Result<ChatSummary, String> {
+    pub fn create_chat(
+        &self,
+        title: Option<String>,
+        workspace_path: Option<String>,
+    ) -> Result<ChatSummary, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
@@ -381,9 +437,27 @@ impl Database {
             title: chat_title,
             workspace_path,
             profile_id: None,
+            usage: Usage::default(),
+            compact_before: 0,
             created_at: now.clone(),
             updated_at: now,
         })
+    }
+
+    pub fn save_usage(&self, id: &str, usage: &Usage) -> Result<(), String> {
+        let data = serde_json::to_string(usage).map_err(|e| e.to_string())?;
+        self.conn
+            .lock()
+            .map_err(|e| e.to_string())?
+            .execute("UPDATE chats SET usage=?1 WHERE id=?2", params![data, id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn compact(&self, id: &str, reset: bool) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("UPDATE chats SET compact_before=CASE WHEN ?1 THEN 0 ELSE (SELECT count(*) FROM messages WHERE chat_id=?2) END WHERE id=?2",params![reset,id]).map_err(|e|e.to_string())?;
+        Ok(())
     }
 
     pub fn delete_chat(&self, id: &str) -> Result<(), String> {
@@ -393,7 +467,11 @@ impl Database {
         Ok(())
     }
 
-    pub fn update_chat_workspace(&self, id: &str, workspace_path: Option<String>) -> Result<(), String> {
+    pub fn update_chat_workspace(
+        &self,
+        id: &str,
+        workspace_path: Option<String>,
+    ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let now = Utc::now().to_rfc3339();
         conn.execute(
@@ -537,4 +615,50 @@ impl Database {
         }
         Ok(())
     }
+}
+
+#[test]
+fn migrate_and_reopen_legacy_profile_and_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE profiles(id TEXT PRIMARY KEY, name TEXT, protocol TEXT, base_url TEXT, api_key TEXT,model TEXT,is_active INTEGER,created_at TEXT);
+    INSERT INTO profiles VALUES('id','test','anthropic','localhost','','test',1,'now');
+    CREATE TABLE chats(id TEXT PRIMARY KEY,title TEXT,workspace_path TEXT,profile_id TEXT,created_at TEXT,updated_at TEXT);
+    INSERT INTO chats VALUES('chat','title',NULL,NULL,'now','now');").unwrap();
+    drop(conn);
+    let db = Database::open(&path).unwrap();
+    let profile = db.get_active_profile().unwrap().unwrap();
+    assert_eq!(profile.options.window, 32768);
+    assert_eq!(db.list_chats().unwrap()[0].usage.requests, 0);
+    let mut input: ProfileInput =
+        serde_json::from_value(serde_json::to_value(profile).unwrap()).unwrap();
+    input.options.window = 64000;
+    db.save_profile(input.clone()).unwrap();
+    input.id = None;
+    db.save_profile(input).unwrap();
+    db.add_message("chat", "user", "Привет", None, None, None)
+        .unwrap();
+    db.compact("chat", false).unwrap();
+    db.save_usage(
+        "chat",
+        &Usage {
+            input: 123,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    assert!(db
+        .list_profiles()
+        .unwrap()
+        .iter()
+        .all(|p| p.options.window == 64000));
+    let chat = db.get_chat("chat").unwrap().unwrap();
+    assert_eq!(chat.usage.input, 123);
+    assert_eq!(chat.compact_before, 1);
+    db.compact("chat", true).unwrap();
+    assert_eq!(db.list_chats().unwrap()[0].compact_before, 0);
+    assert_eq!(db.get_chat_messages("chat").unwrap()[0].content, "Привет");
 }

@@ -7,6 +7,7 @@ export interface ModelProfile {
   baseUrl: string;
   apiKey: string;
   model: string;
+  options: ModelOptions;
   isActive: boolean;
   createdAt: string;
 }
@@ -18,6 +19,7 @@ export interface ProfileInput {
   baseUrl: string;
   apiKey: string;
   model: string;
+  options: ModelOptions;
 }
 
 export interface ChatSummary {
@@ -25,6 +27,8 @@ export interface ChatSummary {
   title: string;
   workspacePath: string | null;
   profileId: string | null;
+  usage: Usage;
+  compactBefore: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -94,4 +98,27 @@ export interface ChatDoneEvent {
 export interface ChatErrorEvent {
   chatId: string;
   error: string;
+}
+
+export interface ModelOptions {
+  window: number;
+  maxOutput: number;
+  timeout: number;
+  temperature: number | null;
+  inputPrice: number | null;
+  outputPrice: number | null;
+  requestUsage: boolean;
+  prompt: string;
+}
+
+export interface Usage {
+  requests: number;
+  input: number;
+  output: number;
+  lastInput: number;
+  lastCost: number | null;
+  window: number;
+  omitted: number;
+  cost: number | null;
+  estimated: boolean;
 }

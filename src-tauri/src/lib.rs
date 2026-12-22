@@ -1,3 +1,5 @@
+mod context;
+mod updates;
 mod agent;
 mod commands;
 mod db;
@@ -17,6 +19,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(windows)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
             let data_dir = app
                 .path()
                 .app_data_dir()
@@ -45,6 +49,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::check_update,
+            updates::install_update,
             commands::list_profiles,
             commands::save_profile,
             commands::delete_profile,

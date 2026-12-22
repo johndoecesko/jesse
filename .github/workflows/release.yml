@@ -34,10 +34,14 @@ jobs:
       - name: Build and release Tauri app
         uses: tauri-apps/tauri-action@v0
         env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Jesse ${{ github.ref_name }}"
           releaseBody: "Сборка Jesse для Windows 11 (x64)."
+          args: --config src-tauri/tauri.release.conf.json
+          includeUpdaterJson: true
           releaseDraft: true
           prerelease: false

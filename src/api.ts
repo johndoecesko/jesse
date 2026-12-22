@@ -10,6 +10,8 @@ import type {
 } from "./types";
 
 export const api = {
+  checkUpdate: () => invoke<string | null>("check_update"),
+  installUpdate: (version: string) => invoke<void>("install_update", { version }),
   listProfiles: () => invoke<ModelProfile[]>("list_profiles"),
   saveProfile: (input: ProfileInput) =>
     invoke<ModelProfile>("save_profile", { input }),

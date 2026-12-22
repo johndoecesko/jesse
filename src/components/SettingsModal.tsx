@@ -1,3 +1,4 @@
+import { Updates } from "./Updates";
 import React, { useState } from "react";
 import {
   CheckCircle2,
@@ -12,10 +13,25 @@ import type {
   AppSettings,
   McpServerStatus,
   ModelProfile,
+  ModelOptions,
   ProfileInput,
   ProviderProtocol,
 } from "../types";
 import { api } from "../api";
+
+const defaults: ModelOptions = {
+  window: 32768, maxOutput: 4096, timeout: 120, temperature: null,
+  inputPrice: null, outputPrice: null, requestUsage: false, prompt: "",
+};
+
+const fields = [
+  ["window", "Окно контекста", 1024, 10000000, 1],
+  ["maxOutput", "Лимит ответа", 1, 9999999, 1],
+  ["timeout", "Таймаут, сек.", 5, 3600, 1],
+  ["temperature", "Температура", 0, 1, "any"],
+  ["inputPrice", "Вход, $ за 1 млн", 0, 1000000, "any"],
+  ["outputPrice", "Выход, $ за 1 млн", 0, 1000000, "any"],
+] as const;
 
 interface SettingsModalProps {
   initialTab?: "profiles" | "mcp" | "general";
@@ -97,6 +113,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [protocol, setProtocol] = useState<ProviderProtocol>("openai_compat");
   const [baseUrl, setBaseUrl] = useState("https://openrouter.ai/api/v1");
   const [apiKey, setApiKey] = useState("");
+  const [options, setOptions] = useState(defaults);
   const [model, setModel] = useState("");
   const [loadedModels, setLoadedModels] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -113,6 +130,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const applyPreset = (preset: (typeof PRESETS)[number]) => {
     setEditingId(undefined);
+    setOptions(defaults);
+    setApiKey("");
     setName(preset.name);
     setProtocol(preset.protocol);
     setBaseUrl(preset.baseUrl);
@@ -127,6 +146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setProtocol(p.protocol);
     setBaseUrl(p.baseUrl);
     setApiKey(p.apiKey);
+    setOptions(p.options);
     setModel(p.model);
     setLoadedModels([]);
     setProfileStatus(null);
@@ -162,8 +182,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       baseUrl: baseUrl.trim(),
       apiKey: apiKey.trim(),
       model: model.trim(),
+      options,
     };
-    await api.saveProfile(input);
+    try {
+      await api.saveProfile(input);
+    } catch (err) {
+      setProfileStatus(String(err));
+      return;
+    }
+    setOptions(defaults);
     await onRefreshProfiles();
     setEditingId(undefined);
     setName("");
@@ -444,6 +471,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
+                <details className="rounded-lg border border-[var(--border-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+                  <summary className="cursor-pointer font-medium text-[var(--text-primary)]">Контекст, генерация и тарифы</summary>
+                  <div className="my-3 grid grid-cols-3 gap-3">
+                    {fields.map(([key, label, min, max, step], i) => (
+                      <label key={key}>{label}
+                        <input type="number" min={min} max={max} step={step} required={i < 3}
+                          placeholder={i === 3 ? "По умолчанию" : "Не задано"}
+                          value={options[key] ?? ""}
+                          onChange={e => setOptions({ ...options, [key]: e.target.value === "" ? null : Number(e.target.value) })}
+                          className="mt-1 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2 text-[var(--text-primary)]" />
+                      </label>
+                    ))}
+                  </div>
+                  <p className="mb-3">Лимит ответа резервируется внутри окна. Для расчёта стоимости заполните оба тарифа.</p>
+                  {protocol === "openai_compat" && (
+                    <label className="mb-3 flex items-center gap-2">
+                      <input type="checkbox" checked={options.requestUsage} onChange={e => setOptions({...options, requestUsage:e.target.checked})} />
+                      Запрашивать статистику потока (если шлюз поддерживает stream_options)
+                    </label>
+                  )}
+                  <label>Дополнительная инструкция для модели
+                    <textarea rows={2} className="mt-1 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2"
+                      value={options.prompt} onChange={e => setOptions({...options, prompt:e.target.value})} />
+                  </label>
+                </details>
+
                 {profileStatus && (
                   <div className="text-xs text-[var(--text-secondary)]">
                     {profileStatus}
@@ -554,6 +607,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
+          {tab === "general" && <Updates settings />}
           {tab === "general" && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

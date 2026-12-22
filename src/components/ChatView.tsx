@@ -12,7 +12,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import type { ApprovalRequest, ModelProfile, StoredMessage } from "../types";
+import type { ChatSummary, ApprovalRequest, ModelProfile, StoredMessage } from "../types";
 import { api } from "../api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalCard } from "./ApprovalCard";
@@ -25,6 +25,7 @@ export interface AttachedFile {
 }
 
 interface ChatViewProps {
+  chat: ChatSummary | null;
   messages: StoredMessage[];
   streamingText: string;
   isGenerating: boolean;
@@ -190,6 +191,7 @@ const GenericToolCard: React.FC<{ msg: StoredMessage }> = ({ msg }) => {
 };
 
 export const ChatView: React.FC<ChatViewProps> = ({
+  chat,
   messages,
   streamingText,
   isGenerating,
@@ -378,6 +380,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       {/* Input Dock */}
       <div className="px-6 pb-5 pt-2">
+        {chat && (chat.usage?.requests > 0 || chat.compactBefore > 0) && (
+          <UsageBar chat={chat} busy={isGenerating} send={onSendMessage} />
+        )}
         <form
           onSubmit={handleSubmit}
           className="mx-auto max-w-3xl rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)]"
@@ -465,3 +470,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
     </div>
   );
 };
+
+function UsageBar({ chat, busy, send }: { chat: ChatSummary; busy: boolean; send: ChatViewProps["onSendMessage"] }) {
+  const u = chat.usage;
+  const percent = u.window ? Math.round(100 * u.lastInput / u.window) : 0;
+  const format = (n: number) => n.toLocaleString("ru-RU");
+  const price = (n: number | null) => n == null ? "тариф не задан" : "$" + n.toFixed(5);
+  return (
+    <div className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] tabular-nums text-[var(--text-secondary)]">
+      {u.requests > 0 && <>
+        <span className="flex items-center gap-2" title={"Вход последнего запроса: " + format(u.lastInput) + " из " + format(u.window)}>
+          <span className="h-1 w-14 overflow-hidden rounded-full bg-[var(--border-strong)]">
+            <span className="block h-full bg-[var(--accent)]" style={{width: Math.min(percent, 100) + "%"}} />
+          </span>
+          Контекст {u.estimated ? "≈" : ""}{percent}%
+        </span>
+        <span title="Сумма по чату с учётом вызовов инструментов">{u.estimated && "≈ "}↑ {format(u.input)} · ↓ {format(u.output)} ток.</span>
+        <span title={"Последний запрос: " + price(u.lastCost) + ". Расчёт без скидок и кэша."}>
+          Чат {u.cost != null && "≈ "}{price(u.cost)}
+        </span>
+        {u.omitted > 0 && <span title="Сообщения вне последнего запроса">Вне окна: {u.omitted}</span>}
+      </>}
+      <button type="button" className="ml-auto text-[var(--accent)] disabled:opacity-50" disabled={busy}
+        title="История остаётся в чате. /compact исключит её из следующих запросов, /restore вернёт в пределах окна."
+        onClick={() => send(chat.compactBefore ? "/restore" : "/compact", [])}>
+        {chat.compactBefore ? "Вернуть историю" : "Очистить контекст"}
+      </button>
+    </div>
+  );
+}

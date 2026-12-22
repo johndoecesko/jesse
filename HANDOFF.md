@@ -1,13 +1,6 @@
 # HANDOFF — Jesse
 
-**Статус:** проект собран, проверен (`tsc`, `vite build`, `cargo check`, `cargo clippy -- -D warnings`), опубликован на GitHub и выпущен первый публичный релиз `v0.1.0`.
-
-- **Репозиторий:** https://github.com/johndoecesko/jesse
-- **Релиз `v0.1.0`:** https://github.com/johndoecesko/jesse/releases/tag/v0.1.0 (`Jesse_0.1.0_x64-setup.exe`, `Jesse_0.1.0_x64_en-US.msi`)
-- **Лицензия:** Apache License 2.0 ([LICENSE](LICENSE) + [NOTICE](NOTICE) с защитой имени `Jesse` и логотипа `Je`)
-- **Локальная папка:** `C:\Users\GRDPR\Nextcloud\private\2_РАЗРАБОТКА\2_jesse`
-
----
+[Репозиторий](https://github.com/johndoecesko/jesse) · [Релизы](https://github.com/johndoecesko/jesse/releases) · [Планы](ROADMAP.md)
 
 ## Архитектура
 
@@ -24,6 +17,9 @@
   - `mcp.rs` — `McpManager` (`stdio` JSON-RPC 2.0 в формате `mcpServers`, поддержка `.cmd`/`npx` на Windows).
 - `agent.rs` / `commands.rs` — агентный цикл с потоковой выдачей событий (`chat:delta`, `chat:approval-request`, `chat:tool-result`, `chat:done`, `chat:error`), подтверждением опасных операций и режимом «Автоправка».
 
+- `context.rs` — параметры профиля, оценка токенов, выбор целых диалогов в пределах окна. SQLite хранит границу контекста и статистику каждого чата.
+- `updates.rs` — проверка версии, загрузка и проверка подписи обновления через Tauri.
+
 ### Frontend (`src/`)
 - Дизайн-система **Hazmat Amber** (`DESIGN.md`, `src/index.css`): тёмная тема по умолчанию (`#0E0F11` / `#F59E0B`), светлая через `html.light`.
 - `components/Titlebar.tsx` — кастомная безрамочная шапка (`40px`), логотип `Je` (`JesseLogo.tsx`), кнопка сайдбара (`Ctrl+B`), выбор профиля, переключатель «Автоправка», нативные кнопки окна.
@@ -35,35 +31,27 @@
 ## Команды разработки и сборки
 
 ```powershell
-npm install
+npm ci
 npm run build                                                # tsc + vite build
 npm run tauri dev                                            # запуск приложения в dev-режиме
 npm run tauri build                                          # локальная сборка .exe / .msi
 
+cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 ```
 
-### Новый релиз на GitHub
-```powershell
-git tag -a v0.1.1 -m "Jesse v0.1.1"
-git push origin v0.1.1
-```
-Workflow `.github/workflows/release.yml` сам соберёт `.exe` и `.msi` на `windows-latest`.
+### Выпуск версии
 
----
+1. Сверьте версии в package.json, package-lock.json, Cargo.toml, Cargo.lock и tauri.conf.json. Обновите CHANGELOG.
+2. Проверьте CI для коммита и отправьте тег `vX.Y.Z`. Workflow release.yml создаёт черновик с установщиками Windows и `latest.json`. Для подписания используется Actions secret `TAURI_SIGNING_PRIVATE_KEY`. Открытый ключ зафиксирован в tauri.conf.json. Не заменяйте его без плана перехода для старых клиентов.
+3. Проверьте версию, ссылки, подпись и установку на тестовой машине. После проверки опубликуйте черновик. Клиенты увидят обновление через Releases/latest после публикации.
 
-## Важные заметки по окружению
-- Для `git` и `gh` в PowerShell при необходимости задавать локальный прокси:
-  ```powershell
-  $env:HTTPS_PROXY="http://127.0.0.1:10808"
-  $env:HTTP_PROXY="http://127.0.0.1:10808"
-  ```
-- База настроек и ключей приложения хранится локально в `%APPDATA%\dev.jesse.app\jesse.db`.
-- Не коммитьте `node_modules/`, `src-tauri/target/`, `dist/` и `*.db` (уже исключены в `.gitignore`).
+Обычная локальная сборка не требует ключа. Дополнительный файл `src-tauri/tauri.release.conf.json` включает создание пакетов для обновления. Подпись Tauri используется механизмом обновлений и не заменяет Windows Authenticode.
 
----
+### Что проверить перед публикацией
 
-## Что можно сделать дальше
-1. Запустить `npm run tauri dev` (перед этим выполнить `npm install` в этой папке), сделать 2 скриншота интерфейса (`docs/screenshots/main-window.png` и `diff-preview.png`) и вернуть блок скриншотов в `README.md`.
-2. Протестировать живые подключения к **Kraber**, **OpenRouter**, **DeepSeek**, **Ollama** и **MCP filesystem**.
+- Локальную модель, внешний шлюз и MCP на тестовом проекте.
+- Переключение чатов во время подтверждения, отмену и конфликт изменения файла.
+- Расчёт стоимости при смене профиля, команды `/compact` и `/restore`.
+- Переход на следующую подписанную версию с сохранением SQLite.

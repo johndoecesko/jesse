@@ -1,6 +1,6 @@
 [package]
 name = "jesse"
-version = "0.1.1"
+version = "0.2.0"
 description = "Лёгкий локальный AI-напарник для Windows 11 на базе Rust и Tauri 2.0"
 authors = ["Jesse Contributors"]
 license = "Apache-2.0"
@@ -30,4 +30,5 @@ tempfile = "3"
 tokio-util = "0.7"
 
 [target.'cfg(windows)'.dependencies]
+tauri-plugin-updater = "2"
 windows-sys = { version = "0.61", features = ["Win32_System_JobObjects", "Win32_Security"] }

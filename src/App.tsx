@@ -1,3 +1,4 @@
+import { Updates } from "./components/Updates";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -243,7 +244,7 @@ export function App() {
       toolName: null,
       createdAt: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, tempMsg]);
+    if (!["/compact", "/restore"].includes(fullPrompt.trim())) setMessages((prev) => [...prev, tempMsg]);
 
     try {
       await api.sendMessage(activeChatId, fullPrompt, autoApproveEdits);
@@ -303,6 +304,7 @@ export function App() {
         onOpenSettings={() => handleOpenSettings("profiles")}
       />
 
+      <Updates />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar
           open={sidebarOpen}
@@ -321,6 +323,7 @@ export function App() {
         />
 
         <ChatView
+          chat={activeChat}
           messages={messages}
           streamingText={streamingText}
           isGenerating={isGenerating}

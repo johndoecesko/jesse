@@ -35,6 +35,7 @@ pub struct ChatMessage {
 pub enum StreamChunk {
     TextDelta(String),
     ToolCall(ToolCallRequest),
+    Usage(Option<u64>, Option<u64>),
     Done,
 }
 
@@ -57,11 +58,13 @@ pub fn create_provider(profile: &ModelProfile) -> Result<Box<dyn LlmProvider>, S
             profile.base_url.clone(),
             profile.api_key.clone(),
             profile.model.clone(),
+            profile.options.clone(),
         ))),
         "anthropic" => Ok(Box::new(anthropic::AnthropicProvider::new(
             profile.base_url.clone(),
             profile.api_key.clone(),
             profile.model.clone(),
+            profile.options.clone(),
         ))),
         other => Err(format!("Неизвестный протокол провайдера: {other}")),
     }
@@ -96,5 +99,103 @@ fn sse_preserves_utf8_at_every_split() {
         let mut lines = buffer.push(&data[..split]).unwrap();
         lines.extend(buffer.push(&data[split..]).unwrap());
         assert_eq!(lines, ["data: Привет 🦀", "data: [DONE]"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn exercise(protocol: &str, events: &str) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let body = events.to_owned();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut data = Vec::new();
+            let mut buf = [0; 2048];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0);
+                data.extend_from_slice(&buf[..n]);
+                if let Some(pos) = data.windows(4).position(|v| v == b"\r\n\r\n") {
+                    if let Ok(request) = serde_json::from_slice::<Value>(&data[pos + 4..]) {
+                        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+                        return request;
+                    }
+                }
+            }
+        });
+        let profile = ModelProfile {
+            id: "id".into(),
+            name: "mock".into(),
+            protocol: protocol.into(),
+            base_url,
+            api_key: String::new(),
+            model: "test".into(),
+            is_active: true,
+            created_at: String::new(),
+            options: crate::context::Options {
+                max_output: 512,
+                request_usage: true,
+                temperature: Some(0.3),
+                timeout: 5,
+                ..Default::default()
+            },
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        create_provider(&profile)
+            .unwrap()
+            .stream_chat(vec![], vec![], None, tx)
+            .await
+            .unwrap();
+        let request = server.await.unwrap();
+        assert_eq!(request["max_tokens"], 512);
+        assert_eq!(request["temperature"], 0.3);
+        assert_eq!(
+            request.get("stream_options").is_some(),
+            protocol == "openai_compat"
+        );
+        let (mut input, mut output) = (None, None);
+        let mut text = String::new();
+        while let Some(chunk) = rx.recv().await {
+            match chunk {
+                StreamChunk::Usage(i, o) => {
+                    input = i.or(input);
+                    output = o.or(output);
+                }
+                StreamChunk::TextDelta(t) => text.push_str(&t),
+                _ => {}
+            }
+        }
+        assert_eq!((input, output), (Some(200), Some(17)));
+        assert_eq!(text, "Привет");
+    }
+
+    #[tokio::test]
+    async fn openai_stream_usage() {
+        exercise(
+            "openai_compat",
+            r#"data: {"choices":[{"delta":{"content":"Привет"}}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":200,"completion_tokens":17}}
+
+data: [DONE]
+
+"#,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn anthropic_cumulative_usage() {
+        exercise("anthropic",r#"data: {"type":"message_start","message":{"usage":{"input_tokens":180,"cache_read_input_tokens":20,"output_tokens":1}}}
+
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Привет"}}
+
+data: {"type":"message_delta","usage":{"output_tokens":17}}
+
+"#).await;
     }
 }

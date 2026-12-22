@@ -12,15 +12,22 @@ pub struct AnthropicProvider {
     base_url: String,
     api_key: String,
     model: String,
+    options: crate::context::Options,
 }
 
 impl AnthropicProvider {
-    pub fn new(base_url: String, api_key: String, model: String) -> Self {
+    pub fn new(
+        base_url: String,
+        api_key: String,
+        model: String,
+        options: crate::context::Options,
+    ) -> Self {
         Self {
             client: Client::new(),
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
             model,
+            options,
         }
     }
 
@@ -126,7 +133,7 @@ impl LlmProvider for AnthropicProvider {
 
         let mut body = json!({
             "model": self.model,
-            "max_tokens": 8192,
+            "max_tokens": self.options.max_output,
             "messages": api_messages,
             "stream": true
         });
@@ -135,6 +142,9 @@ impl LlmProvider for AnthropicProvider {
             body["system"] = Value::String(sys);
         }
 
+        if let Some(t) = self.options.temperature {
+            body["temperature"] = json!(t);
+        }
         if !tools.is_empty() {
             let formatted_tools: Vec<Value> = tools
                 .into_iter()
@@ -154,6 +164,7 @@ impl LlmProvider for AnthropicProvider {
             .post(&url)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
+            .timeout(std::time::Duration::from_secs(self.options.timeout))
             .json(&body);
 
         if !self.api_key.trim().is_empty() {
@@ -188,9 +199,22 @@ impl LlmProvider for AnthropicProvider {
 
                 let event_type = val.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 match event_type {
+                    "message_start" | "message_delta" => {
+                        let usage = if event_type == "message_start" {
+                            &val["message"]["usage"]
+                        } else {
+                            &val["usage"]
+                        };
+                        let input = usage["input_tokens"].as_u64().map(|n| {
+                            n.saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0))
+                                .saturating_add(
+                                    usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                                )
+                        });
+                        let _ = tx.send(StreamChunk::Usage(input, usage["output_tokens"].as_u64()));
+                    }
                     "content_block_start" => {
-                        let index =
-                            val.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+                        let index = val.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
                         if let Some(block) = val.get("content_block") {
                             if block.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
                                 let id = block
@@ -215,8 +239,7 @@ impl LlmProvider for AnthropicProvider {
                         }
                     }
                     "content_block_delta" => {
-                        let index =
-                            val.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+                        let index = val.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
                         if let Some(delta) = val.get("delta") {
                             let delta_type =
                                 delta.get("type").and_then(|t| t.as_str()).unwrap_or("");
