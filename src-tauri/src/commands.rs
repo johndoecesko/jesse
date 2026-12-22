@@ -1,6 +1,6 @@
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+use tokio_util::sync::CancellationToken;
 
 use crate::agent::{run_chat_turn, AppState};
 use crate::db::{AppSettings, ChatSummary, ModelProfile, ProfileInput, StoredMessage};
@@ -65,7 +65,11 @@ pub fn create_chat(
 }
 
 #[tauri::command]
-pub fn delete_chat(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+pub async fn delete_chat(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    let active = state.active_cancel.lock().await;
+    if active.contains_key(&id) {
+        return Err("Сначала остановите генерацию в этом чате.".into());
+    }
     state.db.delete_chat(&id)
 }
 
@@ -94,10 +98,16 @@ pub async fn send_message(
     content: String,
     auto_approve_edits: Option<bool>,
 ) -> Result<(), String> {
+    let cancel = CancellationToken::new();
+    let mut active = state.active_cancel.lock().await;
+    if active.contains_key(&chat_id) {
+        return Err("В этом чате уже выполняется запрос.".into());
+    }
+    active.insert(chat_id.clone(), cancel.clone());
     let state_arc = Arc::clone(&state);
     let auto_edits = auto_approve_edits.unwrap_or(false);
     tokio::spawn(async move {
-        run_chat_turn(app, state_arc, chat_id, content, auto_edits).await;
+        run_chat_turn(app, state_arc, chat_id, content, auto_edits, cancel).await;
     });
     Ok(())
 }
@@ -108,13 +118,12 @@ pub fn read_attached_file(workspace: String, path: String) -> Result<String, Str
 }
 
 #[tauri::command]
-pub async fn cancel_generation(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    if let Some(flag) = state.active_cancel.lock().await.as_ref() {
-        flag.store(true, Ordering::Relaxed);
-    }
-    let mut pending = state.pending_approvals.lock().await;
-    for (_, tx) in pending.drain() {
-        let _ = tx.send(false);
+pub async fn cancel_generation(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+) -> Result<(), String> {
+    if let Some(cancel) = state.active_cancel.lock().await.get(&chat_id) {
+        cancel.cancel();
     }
     Ok(())
 }
@@ -137,10 +146,7 @@ pub fn get_settings(state: State<'_, Arc<AppState>>) -> Result<AppSettings, Stri
 }
 
 #[tauri::command]
-pub fn save_settings(
-    state: State<'_, Arc<AppState>>,
-    settings: AppSettings,
-) -> Result<(), String> {
+pub fn save_settings(state: State<'_, Arc<AppState>>, settings: AppSettings) -> Result<(), String> {
     state.db.save_settings(&settings)
 }
 

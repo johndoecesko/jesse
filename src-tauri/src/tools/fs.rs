@@ -78,8 +78,8 @@ pub fn resolve_workspace_path(
 
 pub fn read_file(workspace: &str, path: &str) -> Result<String, String> {
     let resolved = resolve_workspace_path(workspace, path, false)?;
-    let meta =
-        std::fs::metadata(&resolved).map_err(|e| format!("Не удалось прочитать метаданные: {e}"))?;
+    let meta = std::fs::metadata(&resolved)
+        .map_err(|e| format!("Не удалось прочитать метаданные: {e}"))?;
     if meta.is_dir() {
         return Err(format!("'{path}' является папкой, используйте list_dir."));
     }
@@ -179,60 +179,146 @@ pub fn search_files(workspace: &str, query: &str, subpath: Option<&str>) -> Resu
     }
 }
 
-pub fn preview_write_file(
+pub struct Change {
+    target: PathBuf,
+    pub original: Option<String>,
+    pub updated: String,
+}
+
+fn snapshot(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!(
+            "Не удалось прочитать {} как UTF-8: {err}",
+            path.display()
+        )),
+    }
+}
+
+pub fn prepare_change(
     workspace: &str,
     path: &str,
-    new_content: &str,
-) -> Result<(String, String), String> {
-    let resolved = resolve_workspace_path(workspace, path, true)?;
-    let old_content = if resolved.exists() {
-        std::fs::read_to_string(&resolved).unwrap_or_default()
-    } else {
-        String::new()
+    edit: Option<&str>,
+    text: &str,
+) -> Result<Change, String> {
+    let target = resolve_workspace_path(workspace, path, edit.is_none())?;
+    let original = snapshot(&target)?;
+    let current = original.as_deref().unwrap_or_default();
+    let crlf = current.contains("\r\n") && !current.replace("\r\n", "").contains('\n');
+    let lf = current.contains('\n') && !current.contains("\r\n");
+    let normalize = |value: &str| {
+        if crlf {
+            value.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else if lf {
+            value.replace("\r\n", "\n")
+        } else {
+            value.to_owned()
+        }
     };
-    Ok((old_content, new_content.to_string()))
-}
-
-pub fn apply_write_file(workspace: &str, path: &str, content: &str) -> Result<String, String> {
-    let resolved = resolve_workspace_path(workspace, path, true)?;
-    if let Some(parent) = resolved.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Не удалось создать родительскую папку: {e}"))?;
+    let mut updated = normalize(text);
+    if let Some(old) = edit {
+        let old = normalize(old);
+        if old.is_empty()
+            || current.find(&old).is_none()
+            || current.find(&old) != current.rfind(&old)
+        {
+            return Err(format!("Укажите непустой фрагмент old_text, который встречается в '{path}' ровно один раз."));
+        }
+        updated = current.replacen(&old, &updated, 1);
     }
-    std::fs::write(&resolved, content.as_bytes())
-        .map_err(|e| format!("Не удалось записать файл '{path}': {e}"))?;
-    Ok(format!("Файл '{path}' успешно сохранён ({} байт).", content.len()))
+    if current.starts_with('\u{feff}') && !updated.starts_with('\u{feff}') {
+        updated.insert(0, '\u{feff}');
+    }
+    Ok(Change {
+        target,
+        original,
+        updated,
+    })
 }
 
-pub fn preview_edit_file(
-    workspace: &str,
-    path: &str,
-    old_text: &str,
-    new_text: &str,
-) -> Result<(String, String), String> {
-    let resolved = resolve_workspace_path(workspace, path, false)?;
-    let current = std::fs::read_to_string(&resolved)
-        .map_err(|e| format!("Не удалось прочитать файл '{path}': {e}"))?;
+impl Change {
+    pub fn apply(self) -> Result<String, String> {
+        use std::io::Write;
+        let parent = self.target.parent().ok_or("Нет родительской папки")?;
+        let error = |e: std::io::Error| format!("Ошибка сохранения {}: {e}", self.target.display());
+        std::fs::create_dir_all(parent).map_err(error)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
+        tmp.write_all(self.updated.as_bytes()).map_err(error)?;
+        tmp.as_file().sync_all().map_err(error)?;
+        // Serialize the check and replacement across concurrent chats in this process.
+        static COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = COMMIT.lock().map_err(|_| "Ошибка блокировки записи")?;
+        if snapshot(&self.target)? != self.original {
+            return Err(
+                "Файл изменился после предпросмотра. Прочитайте его заново и повторите правку."
+                    .into(),
+            );
+        }
+        if self.original.is_some() {
+            tmp.persist(&self.target).map_err(|e| error(e.error))?;
+        } else {
+            tmp.persist_noclobber(&self.target)
+                .map_err(|e| error(e.error))?;
+        }
+        Ok(format!(
+            "Файл '{}' сохранён ({} байт).",
+            self.target.display(),
+            self.updated.len()
+        ))
+    }
+}
 
-    if !current.contains(old_text) {
-        return Err(format!(
-            "Фрагмент old_text не найден в файле '{path}'. Проверьте точное совпадение."
-        ));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{read_to_string, write};
+
+    #[test]
+    fn refuses_concurrent_changes_and_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap();
+        let file = dir.path().join("a");
+        for before in [None, Some(""), Some("исходный")] {
+            if let Some(text) = before {
+                write(&file, text).unwrap();
+            }
+            let change = prepare_change(ws, "a", None, "замена").unwrap();
+            write(&file, "ручная правка").unwrap();
+            assert!(change.apply().is_err());
+            assert_eq!(read_to_string(&file).unwrap(), "ручная правка");
+            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        }
     }
 
-    let updated = current.replacen(old_text, new_text, 1);
-    Ok((current, updated))
-}
+    #[test]
+    fn creates_and_edits_preserving_crlf_and_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap();
+        prepare_change(ws, "sub/a", None, "\u{feff}тест\r\nконец")
+            .unwrap()
+            .apply()
+            .unwrap();
+        prepare_change(ws, "sub/a", Some("тест\nконец"), "один\nдва")
+            .unwrap()
+            .apply()
+            .unwrap();
+        assert_eq!(
+            read_to_string(dir.path().join("sub/a")).unwrap(),
+            "\u{feff}один\r\nдва"
+        );
+    }
 
-pub fn apply_edit_file(
-    workspace: &str,
-    path: &str,
-    old_text: &str,
-    new_text: &str,
-) -> Result<String, String> {
-    let resolved = resolve_workspace_path(workspace, path, false)?;
-    let (_, updated) = preview_edit_file(workspace, path, old_text, new_text)?;
-    std::fs::write(&resolved, updated.as_bytes())
-        .map_err(|e| format!("Не удалось обновить файл '{path}': {e}"))?;
-    Ok(format!("Файл '{path}' успешно обновлён."))
+    #[test]
+    fn rejects_ambiguous_edits_and_invalid_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap();
+        let file = dir.path().join("a");
+        write(&file, "aaa").unwrap();
+        for old in ["", "aa", "b"] {
+            assert!(prepare_change(ws, "a", Some(old), "x").is_err());
+        }
+        write(file, [255]).unwrap();
+        assert!(prepare_change(ws, "a", None, "x").is_err());
+    }
 }

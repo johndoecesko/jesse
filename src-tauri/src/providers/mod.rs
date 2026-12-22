@@ -4,7 +4,6 @@ pub mod openai_compat;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::{atomic::AtomicBool, Arc};
 use tokio::sync::mpsc;
 
 use crate::db::ModelProfile;
@@ -47,7 +46,6 @@ pub trait LlmProvider: Send + Sync {
         tools: Vec<ToolDefinition>,
         system_prompt: Option<String>,
         tx: mpsc::UnboundedSender<StreamChunk>,
-        cancel: Arc<AtomicBool>,
     ) -> Result<(), String>;
 
     async fn list_models(&self) -> Result<Vec<String>, String>;
@@ -66,5 +64,37 @@ pub fn create_provider(profile: &ModelProfile) -> Result<Box<dyn LlmProvider>, S
             profile.model.clone(),
         ))),
         other => Err(format!("Неизвестный протокол провайдера: {other}")),
+    }
+}
+
+#[derive(Default)]
+struct SseLines(Vec<u8>);
+
+impl SseLines {
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, String> {
+        self.0.extend_from_slice(bytes);
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for (i, &byte) in self.0.iter().enumerate() {
+            if byte == b'\n' {
+                let line = std::str::from_utf8(&self.0[start..i])
+                    .map_err(|e| format!("Некорректный UTF-8 в SSE: {e}"))?;
+                lines.push(line.trim().to_owned());
+                start = i + 1;
+            }
+        }
+        self.0.drain(..start);
+        Ok(lines)
+    }
+}
+
+#[test]
+fn sse_preserves_utf8_at_every_split() {
+    let data = "data: Привет 🦀\r\ndata: [DONE]\n".as_bytes();
+    for split in 0..=data.len() {
+        let mut buffer = SseLines::default();
+        let mut lines = buffer.push(&data[..split]).unwrap();
+        lines.extend(buffer.push(&data[split..]).unwrap());
+        assert_eq!(lines, ["data: Привет 🦀", "data: [DONE]"]);
     }
 }

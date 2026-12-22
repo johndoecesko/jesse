@@ -2,9 +2,9 @@ pub mod fs;
 pub mod mcp;
 pub mod terminal;
 
-use serde_json::{json, Value};
 use crate::providers::ToolDefinition;
 use mcp::McpManager;
+use serde_json::{json, Value};
 
 pub async fn build_tool_definitions(mcp: &McpManager, has_workspace: bool) -> Vec<ToolDefinition> {
     let mut defs = Vec::new();
@@ -90,7 +90,10 @@ pub async fn build_tool_definitions(mcp: &McpManager, has_workspace: bool) -> Ve
         defs.push(ToolDefinition {
             name: format!("mcp__{}__{}", tool.server_name, tool.name),
             description: if tool.description.is_empty() {
-                format!("MCP-инструмент '{}' сервера '{}'", tool.name, tool.server_name)
+                format!(
+                    "MCP-инструмент '{}' сервера '{}'",
+                    tool.name, tool.server_name
+                )
             } else {
                 tool.description
             },
@@ -116,45 +119,22 @@ pub fn parse_mcp_tool_name(name: &str) -> Option<(String, String)> {
     Some((server.to_string(), tool.to_string()))
 }
 
-pub fn preview_tool_action(
-    tool_name: &str,
+pub fn prepare_tool_change(
+    name: &str,
     args: &Value,
     workspace: Option<&str>,
-) -> (Option<String>, Option<String>, Option<String>) {
-    match tool_name {
-        "write_file" => {
-            if let (Some(ws), Some(path), Some(content)) = (
-                workspace,
-                args.get("path").and_then(|v| v.as_str()),
-                args.get("content").and_then(|v| v.as_str()),
-            ) {
-                if let Ok((old_c, new_c)) = fs::preview_write_file(ws, path, content) {
-                    return (Some(old_c), Some(new_c), None);
-                }
-            }
-            (None, None, None)
-        }
-        "edit_file" => {
-            if let (Some(ws), Some(path), Some(old_t), Some(new_t)) = (
-                workspace,
-                args.get("path").and_then(|v| v.as_str()),
-                args.get("old_text").and_then(|v| v.as_str()),
-                args.get("new_text").and_then(|v| v.as_str()),
-            ) {
-                if let Ok((old_c, new_c)) = fs::preview_edit_file(ws, path, old_t, new_t) {
-                    return (Some(old_c), Some(new_c), None);
-                }
-            }
-            (None, None, None)
-        }
-        "run_terminal" => {
-            let cmd = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            (None, None, cmd)
-        }
-        _ => (None, None, None),
+) -> Result<fs::Change, String> {
+    let arg = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("Не указан параметр {key}"))
+    };
+    let ws = workspace.ok_or("Рабочая папка не выбрана")?;
+    let path = arg("path")?;
+    match name {
+        "write_file" => fs::prepare_change(ws, path, None, arg("content")?),
+        "edit_file" => fs::prepare_change(ws, path, Some(arg("old_text")?), arg("new_text")?),
+        _ => Err("Неизвестный тип правки".into()),
     }
 }
 
@@ -187,34 +167,6 @@ pub async fn execute_tool(
                 .ok_or_else(|| "Не указан параметр query".to_string())?;
             let path = args.get("path").and_then(|v| v.as_str());
             fs::search_files(ws, query, path)
-        }
-        "write_file" => {
-            let ws = workspace.ok_or_else(|| "Рабочая папка не выбрана".to_string())?;
-            let path = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Не указан параметр path".to_string())?;
-            let content = args
-                .get("content")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Не указан параметр content".to_string())?;
-            fs::apply_write_file(ws, path, content)
-        }
-        "edit_file" => {
-            let ws = workspace.ok_or_else(|| "Рабочая папка не выбрана".to_string())?;
-            let path = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Не указан параметр path".to_string())?;
-            let old_text = args
-                .get("old_text")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Не указан параметр old_text".to_string())?;
-            let new_text = args
-                .get("new_text")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Не указан параметр new_text".to_string())?;
-            fs::apply_edit_file(ws, path, old_text, new_text)
         }
         "run_terminal" => {
             let ws = workspace.ok_or_else(|| "Рабочая папка не выбрана".to_string())?;

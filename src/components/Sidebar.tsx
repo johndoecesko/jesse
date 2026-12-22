@@ -19,6 +19,7 @@ interface SidebarProps {
   mcpStatuses: McpServerStatus[];
   theme: "light" | "dark";
   onNewChat: () => void;
+  sessions: Record<string, { isGenerating: boolean; pendingApprovals: unknown[] }>;
   onSelectChat: (id: string) => void;
   onDeleteChat: (id: string) => void;
   onPickWorkspace: () => void;
@@ -74,6 +75,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mcpStatuses,
   theme,
   onNewChat,
+  sessions,
   onSelectChat,
   onDeleteChat,
   onPickWorkspace,
@@ -156,13 +158,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           onClick={() => onSelectChat(chat.id)}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
-                          <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                          {sessions[chat.id]?.pendingApprovals.length ? (
+                            <span className="text-[var(--accent)]" title="Ожидает подтверждения">◆</span>
+                          ) : sessions[chat.id]?.isGenerating ? (
+                            <span className="animate-pulse text-[var(--accent)]" title="Выполняется">●</span>
+                          ) : <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-70" />}
                           <span className="truncate">{chat.title}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => onDeleteChat(chat.id)}
-                          title="Удалить чат"
+                          disabled={sessions[chat.id]?.isGenerating}
+                          title={sessions[chat.id]?.isGenerating ? "Сначала остановите генерацию" : "Удалить чат"}
                           className="ml-1 rounded-[4px] p-1 text-[var(--text-muted)] opacity-0 hover:bg-[var(--danger-bg)] hover:text-[var(--danger)] group-hover:opacity-100"
                         >
                           <Trash2 className="h-3.5 w-3.5" />

@@ -47,7 +47,7 @@ export const api = {
     }),
   readAttachedFile: (workspace: string, path: string) =>
     invoke<string>("read_attached_file", { workspace, path }),
-  cancelGeneration: () => invoke<void>("cancel_generation"),
+  cancelGeneration: (chatId: string) => invoke<void>("cancel_generation", { chatId }),
   respondToolApproval: (approvalId: string, approved: boolean) =>
     invoke<void>("respond_tool_approval", { approvalId, approved }),
 

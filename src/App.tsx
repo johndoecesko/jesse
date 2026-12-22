@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
@@ -19,17 +19,33 @@ import { Sidebar } from "./components/Sidebar";
 import { ChatView, type AttachedFile } from "./components/ChatView";
 import { SettingsModal } from "./components/SettingsModal";
 
+type ChatState = {
+  streamingText: string;
+  isGenerating: boolean;
+  pendingApprovals: ApprovalRequest[];
+  errorText: string | null;
+};
+
+const idle: ChatState = {
+  streamingText: "",
+  isGenerating: false,
+  pendingApprovals: [],
+  errorText: null,
+};
+
 export function App() {
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<StoredMessage[]>([]);
-  const [streamingText, setStreamingText] = useState("");
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>(
-    []
-  );
-  const [errorText, setErrorText] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<Record<string, ChatState>>({});
+  const { streamingText, isGenerating, pendingApprovals, errorText } =
+    (activeChatId && sessions[activeChatId]) || idle;
+  const updateChat = useCallback((id: string, change: (state: ChatState) => ChatState) => {
+    setSessions(prev => ({ ...prev, [id]: change(prev[id] ?? idle) }));
+  }, []);
+  const selected = useRef<string | null>(null);
+  const historyRequest = useRef(0);
   const [settings, setSettings] = useState<AppSettings>({
     theme: "dark",
     mcpConfig: '{\n  "mcpServers": {}\n}',
@@ -82,12 +98,24 @@ export function App() {
   }, []);
 
   const loadMessages = useCallback(async (chatId: string) => {
+    if (selected.current !== chatId) return;
+    const request = ++historyRequest.current;
     const msgs = await api.getChatMessages(chatId);
-    setMessages(msgs);
+    if (request === historyRequest.current && selected.current === chatId) {
+      setMessages(msgs);
+    }
   }, []);
+
+  const selectChat = useCallback((id: string) => {
+    selected.current = id;
+    setActiveChatId(id);
+    setMessages([]);
+    void loadMessages(id);
+  }, [loadMessages]);
 
   // Initial load
   useEffect(() => {
+    let disposed = false;
     (async () => {
       const [s, , chatList, mcp] = await Promise.all([
         api.getSettings(),
@@ -95,71 +123,58 @@ export function App() {
         loadChats(),
         api.getMcpStatus(),
       ]);
+      if (disposed) return;
       setSettings(s);
       setMcpStatuses(mcp);
 
       if (chatList.length > 0) {
-        setActiveChatId(chatList[0].id);
-        await loadMessages(chatList[0].id);
+        selectChat(chatList[0].id);
       } else {
         const created = await api.createChat();
         setChats([created]);
-        setActiveChatId(created.id);
+        selectChat(created.id);
       }
     })();
-  }, [loadChats, loadMessages, loadProfiles]);
+    return () => { disposed = true; };
+  }, [loadChats, selectChat, loadProfiles]);
 
   // Listen to Tauri streaming events
   useEffect(() => {
     let mounted = true;
-    const unlisteners: Array<() => void> = [];
-
-    const setupListeners = async () => {
-      const u1 = await listen<ChatDeltaEvent>("chat:delta", (e) => {
-        if (!mounted || e.payload.chatId !== activeChatId) return;
-        setStreamingText((prev) => prev + e.payload.delta);
-      });
-      const u2 = await listen<ApprovalRequest>(
-        "chat:approval-request",
-        (e) => {
-          if (!mounted || e.payload.chatId !== activeChatId) return;
-          setPendingApprovals((prev) => [...prev, e.payload]);
-        }
-      );
-      const u3 = await listen<ToolResultEvent>("chat:tool-result", (e) => {
-        if (!mounted || e.payload.chatId !== activeChatId) return;
-        setStreamingText("");
-        void loadMessages(e.payload.chatId);
-      });
-      const u4 = await listen<ChatDoneEvent>("chat:done", (e) => {
-        if (!mounted || e.payload.chatId !== activeChatId) return;
-        setStreamingText("");
-        setIsGenerating(false);
-        setPendingApprovals([]);
-        void loadMessages(e.payload.chatId);
+    const subscriptions = [
+      listen<ChatDeltaEvent>("chat:delta", ({ payload }) => {
+        if (mounted) updateChat(payload.chatId, state => ({
+          ...state, streamingText: state.streamingText + payload.delta,
+        }));
+      }),
+      listen<ApprovalRequest>("chat:approval-request", ({ payload }) => {
+        if (mounted) updateChat(payload.chatId, state => ({
+          ...state, pendingApprovals: [...state.pendingApprovals, payload],
+        }));
+      }),
+      listen<ToolResultEvent>("chat:tool-result", ({ payload }) => {
+        if (!mounted) return;
+        updateChat(payload.chatId, state => ({ ...state, streamingText: "" }));
+        void loadMessages(payload.chatId);
+      }),
+      listen<ChatDoneEvent>("chat:done", ({ payload }) => {
+        if (!mounted) return;
+        updateChat(payload.chatId, () => idle);
+        void loadMessages(payload.chatId);
         void loadChats();
-      });
-      const u5 = await listen<ChatErrorEvent>("chat:error", (e) => {
-        if (!mounted || e.payload.chatId !== activeChatId) return;
-        setStreamingText("");
-        setIsGenerating(false);
-        setPendingApprovals([]);
-        setErrorText(e.payload.error);
-        void loadMessages(e.payload.chatId);
-      });
-
-      unlisteners.push(u1, u2, u3, u4, u5);
-    };
-
-    void setupListeners();
-
+      }),
+      listen<ChatErrorEvent>("chat:error", ({ payload }) => {
+        if (!mounted) return;
+        updateChat(payload.chatId, () => ({ ...idle, errorText: payload.error }));
+        void loadMessages(payload.chatId);
+        void loadChats();
+      }),
+    ];
     return () => {
       mounted = false;
-      for (const unlisten of unlisteners) {
-        unlisten();
-      }
+      for (const subscription of subscriptions) void subscription.then(remove => remove());
     };
-  }, [activeChatId, loadChats, loadMessages]);
+  }, [loadChats, loadMessages, updateChat]);
 
   const handleNewChat = async () => {
     const created = await api.createChat(
@@ -167,33 +182,25 @@ export function App() {
       activeChat?.workspacePath ?? null
     );
     setChats((prev) => [created, ...prev]);
-    setActiveChatId(created.id);
-    setMessages([]);
-    setStreamingText("");
-    setErrorText(null);
-    setPendingApprovals([]);
-  };
-
-  const handleSelectChat = async (id: string) => {
-    setActiveChatId(id);
-    setStreamingText("");
-    setErrorText(null);
-    setPendingApprovals([]);
-    await loadMessages(id);
+    selectChat(created.id);
   };
 
   const handleDeleteChat = async (id: string) => {
+    if (sessions[id]?.isGenerating) return;
     await api.deleteChat(id);
+    setSessions(prev => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     const updated = await loadChats();
-    if (activeChatId === id) {
+    if (selected.current === id) {
       if (updated.length > 0) {
-        setActiveChatId(updated[0].id);
-        await loadMessages(updated[0].id);
+        selectChat(updated[0].id);
       } else {
         const created = await api.createChat();
         setChats([created]);
-        setActiveChatId(created.id);
-        setMessages([]);
+        selectChat(created.id);
       }
     }
   };
@@ -215,9 +222,8 @@ export function App() {
     attachments: AttachedFile[]
   ) => {
     if (!activeChatId) return;
-    setErrorText(null);
-    setStreamingText("");
-    setIsGenerating(true);
+    ++historyRequest.current;
+    updateChat(activeChatId, () => ({ ...idle, isGenerating: true }));
 
     let fullPrompt = text;
     if (attachments.length > 0) {
@@ -242,8 +248,7 @@ export function App() {
     try {
       await api.sendMessage(activeChatId, fullPrompt, autoApproveEdits);
     } catch (err) {
-      setIsGenerating(false);
-      setErrorText(String(err));
+      updateChat(activeChatId, () => ({ ...idle, errorText: String(err) }));
     }
   };
 
@@ -251,10 +256,11 @@ export function App() {
     approvalId: string,
     approved: boolean
   ) => {
-    setPendingApprovals((prev) =>
-      prev.filter((r) => r.approvalId !== approvalId)
-    );
+    if (!activeChatId) return;
     await api.respondToolApproval(approvalId, approved);
+    updateChat(activeChatId, state => ({
+      ...state, pendingApprovals: state.pendingApprovals.filter(r => r.approvalId !== approvalId),
+    }));
   };
 
   const handleToggleTheme = async () => {
@@ -306,7 +312,8 @@ export function App() {
           mcpStatuses={mcpStatuses}
           theme={settings.theme}
           onNewChat={handleNewChat}
-          onSelectChat={handleSelectChat}
+          onSelectChat={selectChat}
+          sessions={sessions}
           onDeleteChat={handleDeleteChat}
           onPickWorkspace={handlePickWorkspace}
           onToggleTheme={handleToggleTheme}
@@ -322,7 +329,7 @@ export function App() {
           activeProfile={activeProfile}
           workspacePath={activeChat?.workspacePath ?? null}
           onSendMessage={handleSendMessage}
-          onCancel={() => void api.cancelGeneration()}
+          onCancel={() => activeChatId && void api.cancelGeneration(activeChatId)}
           onRespondApproval={handleRespondApproval}
           onOpenSettings={handleOpenSettings}
         />

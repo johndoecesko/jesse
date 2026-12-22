@@ -4,10 +4,6 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
 use tokio::sync::mpsc;
 
 use super::{ChatMessage, LlmProvider, StreamChunk, ToolCallRequest, ToolDefinition};
@@ -55,7 +51,6 @@ impl LlmProvider for OpenAiCompatProvider {
         tools: Vec<ToolDefinition>,
         system_prompt: Option<String>,
         tx: mpsc::UnboundedSender<StreamChunk>,
-        cancel: Arc<AtomicBool>,
     ) -> Result<(), String> {
         let url = format!("{}/chat/completions", self.base_url);
 
@@ -157,21 +152,12 @@ impl LlmProvider for OpenAiCompatProvider {
         }
 
         let mut stream = resp.bytes_stream();
-        let mut buffer = String::new();
+        let mut buffer = super::SseLines::default();
         let mut tool_calls_map: BTreeMap<usize, PartialToolCall> = BTreeMap::new();
 
         while let Some(chunk_res) = stream.next().await {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
             let bytes = chunk_res.map_err(|e| format!("Ошибка чтения потока: {e}"))?;
-            let text = String::from_utf8_lossy(&bytes);
-            buffer.push_str(&text);
-
-            while let Some(newline_pos) = buffer.find('\n') {
-                let line = buffer[..newline_pos].trim().to_string();
-                buffer.drain(..=newline_pos);
-
+            for line in buffer.push(&bytes)? {
                 if line.is_empty() || !line.starts_with("data:") {
                     continue;
                 }

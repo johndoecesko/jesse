@@ -38,7 +38,7 @@ pub fn run() {
                 db,
                 mcp,
                 pending_approvals: Arc::new(Mutex::new(HashMap::new())),
-                active_cancel: Arc::new(Mutex::new(None)),
+                active_cancel: Arc::new(Mutex::new(HashMap::new())),
             });
 
             app.manage(state);

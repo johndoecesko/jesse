@@ -1,19 +1,17 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::db::Database;
 use crate::providers::{create_provider, ChatMessage, StreamChunk, ToolCallRequest};
 use crate::tools::mcp::McpManager;
 use crate::tools::{
-    build_tool_definitions, execute_tool, preview_tool_action, requires_confirmation,
+    build_tool_definitions, execute_tool, prepare_tool_change, requires_confirmation,
 };
 
 const MAX_TOOL_ITERATIONS: usize = 12;
@@ -22,7 +20,7 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub mcp: Arc<McpManager>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
-    pub active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    pub active_cancel: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -83,22 +81,21 @@ pub async fn run_chat_turn(
     chat_id: String,
     user_text: String,
     auto_approve_edits: bool,
+    cancel: CancellationToken,
 ) {
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut guard = state.active_cancel.lock().await;
-        if let Some(prev) = guard.take() {
-            prev.store(true, Ordering::Relaxed);
-        }
-        *guard = Some(Arc::clone(&cancel));
-    }
-
-    let result =
-        run_chat_turn_inner(&app, &state, &chat_id, &user_text, auto_approve_edits, &cancel).await;
+    let result = run_chat_turn_inner(
+        &app,
+        &state,
+        &chat_id,
+        &user_text,
+        auto_approve_edits,
+        &cancel,
+    )
+    .await;
 
     {
         let mut guard = state.active_cancel.lock().await;
-        *guard = None;
+        guard.remove(&chat_id);
     }
 
     match result {
@@ -106,7 +103,13 @@ pub async fn run_chat_turn(
             let _ = app.emit("chat:done", ChatDoneEvent { chat_id });
         }
         Err(err) => {
-            let _ = app.emit("chat:error", ChatErrorEvent { chat_id, error: err });
+            let _ = app.emit(
+                "chat:error",
+                ChatErrorEvent {
+                    chat_id,
+                    error: err,
+                },
+            );
         }
     }
 }
@@ -117,12 +120,11 @@ async fn run_chat_turn_inner(
     chat_id: &str,
     user_text: &str,
     auto_approve_edits: bool,
-    cancel: &Arc<AtomicBool>,
+    cancel: &CancellationToken,
 ) -> Result<(), String> {
-    let profile = state
-        .db
-        .get_active_profile()?
-        .ok_or_else(|| "Не выбран активный профиль модели. Откройте Настройки → Профили моделей.".to_string())?;
+    let profile = state.db.get_active_profile()?.ok_or_else(|| {
+        "Не выбран активный профиль модели. Откройте Настройки → Профили моделей.".to_string()
+    })?;
 
     let chat = state
         .db
@@ -149,11 +151,12 @@ async fn run_chat_turn_inner(
     if let Some(ws) = workspace {
         sys_prompt.push_str(&format!("\n\nАктивная рабочая папка (Workspace): {ws}"));
     } else {
-        sys_prompt.push_str("\n\nРабочая папка не выбрана. Файловые инструменты и терминал недоступны.");
+        sys_prompt
+            .push_str("\n\nРабочая папка не выбрана. Файловые инструменты и терминал недоступны.");
     }
 
-    for _ in 0..MAX_TOOL_ITERATIONS {
-        if cancel.load(Ordering::Relaxed) {
+    for iteration in 0..MAX_TOOL_ITERATIONS {
+        if cancel.is_cancelled() {
             break;
         }
 
@@ -176,14 +179,15 @@ async fn run_chat_turn_inner(
             .collect();
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let stream_fut = provider.stream_chat(
-            api_messages,
-            tools.clone(),
-            Some(sys_prompt.clone()),
-            tx,
-            Arc::clone(cancel),
-        );
+        let stream_fut =
+            provider.stream_chat(api_messages, tools.clone(), Some(sys_prompt.clone()), tx);
 
+        let stream_fut = async move {
+            tokio::select! {
+                _ = cancel.cancelled() => Ok(()),
+                result = stream_fut => result,
+            }
+        };
         let app_clone = app.clone();
         let chat_id_owned = chat_id.to_string();
 
@@ -214,7 +218,7 @@ async fn run_chat_turn_inner(
         let (stream_res, (assistant_text, tool_calls)) = tokio::join!(stream_fut, collect_fut);
         stream_res?;
 
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.is_cancelled() {
             if !assistant_text.is_empty() {
                 state
                     .db
@@ -243,8 +247,17 @@ async fn run_chat_turn_inner(
         }
 
         for tc in tool_calls {
-            if cancel.load(Ordering::Relaxed) {
-                break;
+            // Complete every recorded call so the next request has valid tool history.
+            if cancel.is_cancelled() {
+                state.db.add_message(
+                    chat_id,
+                    "tool",
+                    "Отменено.",
+                    None,
+                    Some(&tc.id),
+                    Some(&tc.name),
+                )?;
+                continue;
             }
 
             let _ = app.emit(
@@ -267,10 +280,16 @@ async fn run_chat_turn_inner(
                 requires_confirmation(&tc.name, settings.auto_approve_reads)
             };
 
-            let approved = if needs_confirm {
+            let change = is_edit_tool.then(|| prepare_tool_change(&tc.name, &args_val, workspace));
+            let approved = if needs_confirm && !matches!(change, Some(Err(_))) {
                 let approval_id = Uuid::new_v4().to_string();
-                let (old_content, new_content, command) =
-                    preview_tool_action(&tc.name, &args_val, workspace);
+                let preview = change.as_ref().and_then(|c| c.as_ref().ok());
+                let old_content = preview.map(|c| c.original.clone().unwrap_or_default());
+                let new_content = preview.map(|c| c.updated.clone());
+                let command = args_val
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
 
                 let (tx_app, rx_app) = oneshot::channel();
                 state
@@ -293,33 +312,40 @@ async fn run_chat_turn_inner(
                     },
                 );
 
-                rx_app.await.unwrap_or_default()
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        state.pending_approvals.lock().await.remove(&approval_id);
+                        false
+                    },
+                    answer = rx_app => answer.unwrap_or_default(),
+                }
             } else {
                 true
             };
 
-            let (output, is_error) = if !approved {
-                (
-                    "Действие отклонено пользователем.".to_string(),
-                    true,
-                )
+            let (output, is_error) = if cancel.is_cancelled() {
+                ("Отменено.".into(), true)
+            } else if !approved {
+                ("Действие отклонено пользователем.".to_string(), true)
             } else {
-                match execute_tool(&tc.name, &args_val, workspace, &settings.shell, &state.mcp)
-                    .await
-                {
+                let result = if let Some(change) = change {
+                    change.and_then(|c| c.apply())
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err("Отменено.".into()),
+                        result = execute_tool(&tc.name, &args_val, workspace, &settings.shell, &state.mcp) => result,
+                    }
+                };
+                match result {
                     Ok(res) => (res, false),
                     Err(err) => (format!("Ошибка выполнения инструмента: {err}"), true),
                 }
             };
 
-            state.db.add_message(
-                chat_id,
-                "tool",
-                &output,
-                None,
-                Some(&tc.id),
-                Some(&tc.name),
-            )?;
+            state
+                .db
+                .add_message(chat_id, "tool", &output, None, Some(&tc.id), Some(&tc.name))?;
 
             let _ = app.emit(
                 "chat:tool-result",
@@ -331,6 +357,9 @@ async fn run_chat_turn_inner(
                     is_error,
                 },
             );
+        }
+        if iteration + 1 == MAX_TOOL_ITERATIONS && !cancel.is_cancelled() {
+            return Err(format!("Достигнут лимит в {MAX_TOOL_ITERATIONS} шагов. Отправьте «Продолжай», чтобы продолжить."));
         }
     }
 
