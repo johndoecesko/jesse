@@ -27,8 +27,7 @@
 
 ## Скриншоты
 
-![Главное окно Jesse](docs/screenshots/main-window.png)
-![Подтверждение правок с diff](docs/screenshots/diff-preview.png)
+> Скриншоты интерфейса будут добавлены после сборки релиза `v0.1.0`.
 
 ---
 
