@@ -1,11 +1,14 @@
 pub mod anthropic;
+pub mod chatgpt;
 pub mod openai_compat;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 
+use crate::chatgpt::Account;
 use crate::db::ModelProfile;
 use crate::images::Image;
 
@@ -55,7 +58,10 @@ pub trait LlmProvider: Send + Sync {
     async fn list_models(&self) -> Result<Vec<String>, String>;
 }
 
-pub fn create_provider(profile: &ModelProfile) -> Result<Box<dyn LlmProvider>, String> {
+pub fn create_provider(
+    profile: &ModelProfile,
+    account: &Arc<Account>,
+) -> Result<Box<dyn LlmProvider>, String> {
     match profile.protocol.as_str() {
         "openai_compat" => Ok(Box::new(openai_compat::OpenAiCompatProvider::new(
             profile.base_url.clone(),
@@ -68,6 +74,11 @@ pub fn create_provider(profile: &ModelProfile) -> Result<Box<dyn LlmProvider>, S
             profile.api_key.clone(),
             profile.model.clone(),
             profile.options.clone(),
+        ))),
+        crate::chatgpt::PROTOCOL => Ok(Box::new(chatgpt::ChatGptProvider::new(
+            Arc::clone(account),
+            profile.model.clone(),
+            profile.options.timeout,
         ))),
         other => Err(format!("Неизвестный протокол провайдера: {other}")),
     }
@@ -165,7 +176,10 @@ mod tests {
             },
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
-        create_provider(&profile)
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::open(&dir.path().join("jesse.db")).unwrap();
+        let account = Arc::new(Account::new(Arc::new(db), Default::default()));
+        create_provider(&profile, &account)
             .unwrap()
             .stream_chat(vec![message("что это?"), message(" ")], vec![], None, tx)
             .await

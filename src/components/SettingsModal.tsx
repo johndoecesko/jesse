@@ -1,4 +1,5 @@
 import { Updates } from "./Updates";
+import { ChatGptAccount } from "./ChatGptAccount";
 import React, { useState } from "react";
 import {
   CheckCircle2,
@@ -18,6 +19,13 @@ import type {
   ProviderProtocol,
 } from "../types";
 import { api } from "../api";
+
+const PROTOCOLS: Record<ProviderProtocol, string> = {
+  openai_compat: "OpenAI-совместимый",
+  anthropic: "Anthropic Messages",
+  chatgpt: "Подписка ChatGPT",
+};
+const CHATGPT_URL = "https://api.openai.com/v1";
 
 const defaults: ModelOptions = {
   window: 32768, maxOutput: 4096, timeout: 120, temperature: null,
@@ -274,6 +282,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5">
           {tab === "profiles" && (
             <div className="space-y-5">
+              <ChatGptAccount onRefreshProfiles={onRefreshProfiles} />
               {profiles.length > 0 && (
                 <div className="space-y-2">
                   <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
@@ -299,10 +308,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             )}
                           </div>
                           <div className="truncate text-[var(--text-secondary)]">
-                            {p.protocol === "anthropic"
-                              ? "Anthropic Messages"
-                              : "OpenAI-совместимый"}{" "}
-                            • {p.baseUrl} • {p.model}
+                            {PROTOCOLS[p.protocol]}
+                            {p.protocol !== "chatgpt" && ` • ${p.baseUrl}`} • {p.model}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -402,42 +409,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </label>
                     <select
                       value={protocol}
-                      onChange={(e) =>
-                        setProtocol(e.target.value as ProviderProtocol)
-                      }
+                      onChange={(e) => {
+                        const next = e.target.value as ProviderProtocol;
+                        setProtocol(next);
+                        setLoadedModels([]);
+                        if (next === "chatgpt") {
+                          setBaseUrl(CHATGPT_URL);
+                          setApiKey("");
+                        }
+                      }}
                       className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
                     >
-                      <option value="openai_compat">OpenAI-совместимый</option>
-                      <option value="anthropic">Anthropic Messages</option>
+                      {Object.entries(PROTOCOLS).map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                    Base URL
-                  </label>
-                  <input
-                    type="text"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://openrouter.ai/api/v1"
-                    className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                  />
-                </div>
+                {protocol !== "chatgpt" && (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                        Base URL
+                      </label>
+                      <input
+                        type="text"
+                        value={baseUrl}
+                        onChange={(e) => setBaseUrl(e.target.value)}
+                        placeholder="https://openrouter.ai/api/v1"
+                        className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                      />
+                    </div>
 
-                <div>
-                  <label className="mb-1 block text-xs text-[var(--text-secondary)]">
-                    API-ключ (для Ollama можно оставить пустым)
-                  </label>
-                  <input
-                    type="password"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder="sk-..."
-                    className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                  />
-                </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                        API-ключ (для Ollama можно оставить пустым)
+                      </label>
+                      <input
+                        type="password"
+                        value={apiKey}
+                        onChange={(e) => setApiKey(e.target.value)}
+                        placeholder="sk-..."
+                        className="w-full rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <div className="mb-1 flex items-center justify-between">
@@ -488,7 +508,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </label>
                     ))}
                   </div>
-                  <p className="mb-3">Лимит ответа резервируется внутри окна. Для расчёта стоимости заполните оба тарифа.</p>
+                  <p className="mb-3">Лимит ответа резервируется внутри окна. Для расчёта стоимости заполните оба тарифа.{protocol === "chatgpt" && " Температуру и лимит ответа подписка ChatGPT не учитывает."}</p>
                   {protocol === "openai_compat" && (
                     <label className="mb-3 flex items-center gap-2">
                       <input type="checkbox" checked={options.requestUsage} onChange={e => setOptions({...options, requestUsage:e.target.checked})} />

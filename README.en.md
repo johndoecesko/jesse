@@ -21,6 +21,8 @@ The demo uses a sample conversation in the main branch UI. [Chat](docs/screensho
 
 Type `@` and part of a name to attach a workspace file. Files matched by `.gitignore` are not suggested. Jesse adds the first 16 KB of `AGENTS.md` from the workspace root to every request, or `CLAUDE.md` if the former is missing or empty. Check this file in repositories you do not trust before enabling auto-edit.
 
+Sign in with ChatGPT under **Настройки → Профили моделей** to use a Plus or Pro plan instead of an API key. Usage and the per-app limit are managed in ChatGPT. Jesse never switches billing on its own.
+
 Paste a screenshot with `Ctrl+V`, up to 10 images per message. Images are reduced to 2000 pixels on the long side, stored locally and sent with every request while the message fits the context. Clear **Модель принимает изображения** in the profile for models without image support.
 
 Each task lists the files it changed. **Откатить** restores them while keeping your own edits to other lines. If you changed the same lines, the file is left as is and Jesse says so. Changes made by terminal commands or MCP tools are not undone. File contents before and after each edit are stored in the local SQLite database until the chat is deleted.

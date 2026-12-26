@@ -21,6 +21,7 @@
 - `project.rs` — подсказка файлов для `@` (crate `ignore`), чтение вложений и правила из `AGENTS.md` / `CLAUDE.md`.
 - `images.rs` — проверка и уменьшение изображений из буфера обмена, хранение в таблице `images`.
 - `secrets.rs` — шифрование API-ключей через DPAPI. Старые ключи шифруются в `db::protect_saved_keys` при открытии базы.
+- `chatgpt.rs` и `providers/chatgpt.rs` — вход через ChatGPT (OAuth с PKCE, регистрация при первом входе) и запросы по подписке через Responses API. [Документация OpenAI](https://developers.openai.com/siwc/token-sharing-open-source).
 - `undo.rs` — откат правок задачи по журналу `file_changes` в SQLite, построчное слияние на основе `similar`.
 - `updates.rs` — проверка версии, загрузка и проверка подписи обновления через Tauri.
 

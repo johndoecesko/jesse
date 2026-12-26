@@ -583,11 +583,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <Paperclip className="h-3.5 w-3.5" />
                 <span>Прикрепить файл</span>
               </button>
+              {activeProfile?.protocol === "chatgpt" && (
+                <span className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-xs text-[var(--text-secondary)]">
+                  <span className="whitespace-nowrap">По подписке ChatGPT</span>
+                  <button
+                    type="button"
+                    onClick={() => api.chatGptOpenUsage().catch((err) => setAttachError(String(err)))}
+                    className="shrink-0 text-[var(--accent)] hover:underline"
+                  >
+                    Управлять расходом
+                  </button>
+                </span>
+              )}
               <RulesBadge workspacePath={workspacePath} refreshKey={isGenerating} />
             </div>
 
             <div className="flex shrink-0 items-center gap-3">
-              <span className="hidden whitespace-nowrap text-[11px] text-[var(--text-muted)] lg:inline">
+              <span
+                className={`hidden whitespace-nowrap text-[11px] text-[var(--text-muted)] ${
+                  activeProfile?.protocol === "chatgpt" ? "" : "lg:inline"
+                }`}
+              >
                 Enter — отправить · Shift+Enter — строка
               </span>
               {isGenerating ? (

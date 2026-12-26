@@ -3,6 +3,8 @@ use tauri::{AppHandle, State};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{run_chat_turn, AppState};
+use crate::chatgpt::{self, Status};
+use crate::context::Options;
 use crate::db::{AppSettings, ChatSummary, ModelProfile, ProfileInput, StoredMessage};
 use crate::images::{self, Image};
 use crate::project::{self, Attachment, Rules};
@@ -35,6 +37,7 @@ pub fn set_active_profile(state: State<'_, Arc<AppState>>, id: String) -> Result
 
 #[tauri::command]
 pub async fn fetch_provider_models(
+    state: State<'_, Arc<AppState>>,
     protocol: String,
     base_url: String,
     api_key: String,
@@ -51,8 +54,84 @@ pub async fn fetch_provider_models(
         is_active: false,
         created_at: String::new(),
     };
-    let provider = create_provider(&dummy)?;
+    let provider = create_provider(&dummy, &state.chatgpt)?;
     provider.list_models().await
+}
+
+#[tauri::command]
+pub fn chatgpt_status(state: State<'_, Arc<AppState>>) -> Result<Status, String> {
+    state.chatgpt.status()
+}
+
+/// Входит через браузер. При первом входе создаёт и выбирает профиль с доступной моделью.
+#[tauri::command]
+pub async fn chatgpt_login(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Status, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let status = state
+        .chatgpt
+        .login(|url| {
+            app.opener()
+                .open_url(url, None::<&str>)
+                .map_err(|e| format!("Не удалось открыть браузер: {e}"))
+        })
+        .await?;
+    let has_profile = state
+        .db
+        .list_profiles()?
+        .iter()
+        .any(|p| p.protocol == chatgpt::PROTOCOL);
+    if status.plan && !has_profile {
+        let options = Options {
+            window: 100_000,
+            max_output: 16_000,
+            timeout: 600,
+            ..Default::default()
+        };
+        let provider = crate::providers::chatgpt::ChatGptProvider::new(
+            Arc::clone(&state.chatgpt),
+            String::new(),
+            60,
+        );
+        let models = crate::providers::LlmProvider::list_models(&provider)
+            .await
+            .map_err(|e| format!("Вход выполнен, но модели не загрузились. {e}"))?;
+        let model = models
+            .into_iter()
+            .next()
+            .ok_or("Вход выполнен, но OpenAI не предложил ни одной модели.")?;
+        let profile = state.db.save_profile(ProfileInput {
+            id: None,
+            name: "ChatGPT".into(),
+            protocol: chatgpt::PROTOCOL.into(),
+            base_url: state.chatgpt.endpoints.api.clone(),
+            api_key: String::new(),
+            model,
+            options,
+        })?;
+        state.db.set_active_profile(&profile.id)?;
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn chatgpt_cancel_login(state: State<'_, Arc<AppState>>) {
+    state.chatgpt.cancel_login();
+}
+
+#[tauri::command]
+pub async fn chatgpt_logout(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    state.chatgpt.logout().await
+}
+
+#[tauri::command]
+pub fn chatgpt_open_usage(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(chatgpt::USAGE_URL, None::<&str>)
+        .map_err(|e| format!("Не удалось открыть браузер: {e}"))
 }
 
 #[tauri::command]

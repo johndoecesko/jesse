@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   AttachedFile,
+  ChatGptStatus,
   ChatImage,
   ChatSummary,
   FileDiff,
@@ -61,6 +62,11 @@ export const api = {
     invoke<string[]>("suggest_files", { workspace, query }),
   getProjectRules: (workspace: string) =>
     invoke<ProjectRules | null>("get_project_rules", { workspace }),
+  chatGptStatus: () => invoke<ChatGptStatus>("chatgpt_status"),
+  chatGptLogin: () => invoke<ChatGptStatus>("chatgpt_login"),
+  chatGptCancelLogin: () => invoke<void>("chatgpt_cancel_login"),
+  chatGptLogout: () => invoke<boolean>("chatgpt_logout"),
+  chatGptOpenUsage: () => invoke<void>("chatgpt_open_usage"),
   prepareImage: (data: string) => invoke<ChatImage>("prepare_image", { data }),
   getImage: (id: number) => invoke<ChatImage>("get_image", { id }),
   listTaskChanges: (chatId: string) =>

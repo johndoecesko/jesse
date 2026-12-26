@@ -1,4 +1,11 @@
-export type ProviderProtocol = "openai_compat" | "anthropic";
+export type ProviderProtocol = "openai_compat" | "anthropic" | "chatgpt";
+
+export interface ChatGptStatus {
+  signedIn: boolean;
+  email: string | null;
+  /** Пользователь разрешил тратить подписку на запросы Jesse. */
+  plan: boolean;
+}
 
 export interface ModelProfile {
   id: string;

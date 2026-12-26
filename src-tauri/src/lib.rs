@@ -1,6 +1,7 @@
 mod context;
 mod updates;
 mod agent;
+mod chatgpt;
 mod commands;
 mod db;
 mod images;
@@ -22,6 +23,7 @@ use tools::mcp::McpManager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             #[cfg(windows)]
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -42,7 +44,9 @@ pub fn run() {
                 });
             }
 
+            let account = chatgpt::Account::new(Arc::clone(&db), Default::default());
             let state = Arc::new(AppState {
+                chatgpt: Arc::new(account),
                 db,
                 mcp,
                 pending_approvals: Arc::new(Mutex::new(HashMap::new())),
@@ -69,6 +73,11 @@ pub fn run() {
             commands::read_attached_file,
             commands::suggest_files,
             commands::get_project_rules,
+            commands::chatgpt_status,
+            commands::chatgpt_login,
+            commands::chatgpt_cancel_login,
+            commands::chatgpt_logout,
+            commands::chatgpt_open_usage,
             commands::prepare_image,
             commands::get_image,
             commands::list_task_changes,

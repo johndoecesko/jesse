@@ -23,6 +23,7 @@ const REVERTED_NOTE: &str =
     "\n[Пользователь позже откатил эту правку. Прочитайте файл заново, прежде чем его менять.]";
 
 pub struct AppState {
+    pub chatgpt: Arc<crate::chatgpt::Account>,
     pub db: Arc<Database>,
     pub mcp: Arc<McpManager>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>,
@@ -167,7 +168,7 @@ async fn run_chat_turn_inner(
         let _ = state.db.update_chat_title_if_default(chat_id, &short_title);
     }
 
-    let provider = create_provider(&profile)?;
+    let provider = create_provider(&profile, &state.chatgpt)?;
     let workspace = chat.workspace_path.as_deref();
     let tools = build_tool_definitions(&state.mcp, workspace.is_some()).await;
 
