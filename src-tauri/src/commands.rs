@@ -7,6 +7,7 @@ use crate::db::{AppSettings, ChatSummary, ModelProfile, ProfileInput, StoredMess
 use crate::project::{self, Attachment, Rules};
 use crate::providers::create_provider;
 use crate::tools::mcp::McpServerStatus;
+use crate::undo::{self, FileDiff, TaskChanges, UndoResult};
 
 #[tauri::command]
 pub fn list_profiles(state: State<'_, Arc<AppState>>) -> Result<Vec<ModelProfile>, String> {
@@ -130,6 +131,37 @@ pub async fn suggest_files(workspace: String, query: String) -> Result<Vec<Strin
 #[tauri::command]
 pub fn get_project_rules(workspace: String) -> Result<Option<Rules>, String> {
     project::load_rules(&workspace)
+}
+
+#[tauri::command]
+pub fn list_task_changes(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+) -> Result<Vec<TaskChanges>, String> {
+    undo::list(&state.db, &chat_id)
+}
+
+#[tauri::command]
+pub fn get_task_diff(
+    state: State<'_, Arc<AppState>>,
+    task_id: String,
+    path: String,
+) -> Result<FileDiff, String> {
+    undo::diff(&state.db, &task_id, &path)
+}
+
+#[tauri::command]
+pub async fn undo_task(
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+    task_id: String,
+) -> Result<Vec<UndoResult>, String> {
+    // Блокировка не даёт начать новый запрос в чате во время отката.
+    let active = state.active_cancel.lock().await;
+    if active.contains_key(&chat_id) {
+        return Err("Сначала дождитесь ответа или остановите генерацию в этом чате.".into());
+    }
+    undo::undo(&state.db, &task_id)
 }
 
 #[tauri::command]

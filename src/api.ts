@@ -3,12 +3,15 @@ import type {
   AppSettings,
   AttachedFile,
   ChatSummary,
+  FileDiff,
   McpServerStatus,
   ModelProfile,
   ProfileInput,
   ProjectRules,
   ProviderProtocol,
   StoredMessage,
+  TaskChanges,
+  UndoResult,
 } from "./types";
 
 export const api = {
@@ -55,6 +58,12 @@ export const api = {
     invoke<string[]>("suggest_files", { workspace, query }),
   getProjectRules: (workspace: string) =>
     invoke<ProjectRules | null>("get_project_rules", { workspace }),
+  listTaskChanges: (chatId: string) =>
+    invoke<TaskChanges[]>("list_task_changes", { chatId }),
+  getTaskDiff: (taskId: string, path: string) =>
+    invoke<FileDiff>("get_task_diff", { taskId, path }),
+  undoTask: (chatId: string, taskId: string) =>
+    invoke<UndoResult[]>("undo_task", { chatId, taskId }),
   cancelGeneration: (chatId: string) => invoke<void>("cancel_generation", { chatId }),
   respondToolApproval: (approvalId: string, approved: boolean) =>
     invoke<void>("respond_tool_approval", { approvalId, approved }),

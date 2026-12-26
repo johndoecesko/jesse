@@ -181,8 +181,40 @@ pub fn search_files(workspace: &str, query: &str, subpath: Option<&str>) -> Resu
 
 pub struct Change {
     target: PathBuf,
+    /// Путь относительно рабочей папки.
+    pub path: String,
     pub original: Option<String>,
-    pub updated: String,
+    /// `None` удаляет файл. Так откатывается создание файла.
+    pub updated: Option<String>,
+}
+
+fn relative(workspace: &str, target: &Path) -> Result<String, String> {
+    let root = resolve_workspace_path(workspace, ".", false)?;
+    Ok(target
+        .strip_prefix(&root)
+        .unwrap_or(target)
+        .to_string_lossy()
+        .replace('\\', "/"))
+}
+
+pub fn read_current(workspace: &str, path: &str) -> Result<Option<String>, String> {
+    snapshot(&resolve_workspace_path(workspace, path, true)?)
+}
+
+/// Готовит замену файла точным содержимым, без подгонки переводов строк.
+pub fn prepare_replacement(
+    workspace: &str,
+    path: &str,
+    original: Option<String>,
+    updated: Option<String>,
+) -> Result<Change, String> {
+    let target = resolve_workspace_path(workspace, path, true)?;
+    Ok(Change {
+        path: relative(workspace, &target)?,
+        target,
+        original,
+        updated,
+    })
 }
 
 fn snapshot(path: &Path) -> Result<Option<String>, String> {
@@ -231,9 +263,10 @@ pub fn prepare_change(
         updated.insert(0, '\u{feff}');
     }
     Ok(Change {
+        path: relative(workspace, &target)?,
         target,
         original,
-        updated,
+        updated: Some(updated),
     })
 }
 
@@ -243,9 +276,15 @@ impl Change {
         let parent = self.target.parent().ok_or("Нет родительской папки")?;
         let error = |e: std::io::Error| format!("Ошибка сохранения {}: {e}", self.target.display());
         std::fs::create_dir_all(parent).map_err(error)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
-        tmp.write_all(self.updated.as_bytes()).map_err(error)?;
-        tmp.as_file().sync_all().map_err(error)?;
+        let tmp = match &self.updated {
+            Some(text) => {
+                let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
+                tmp.write_all(text.as_bytes()).map_err(error)?;
+                tmp.as_file().sync_all().map_err(error)?;
+                Some(tmp)
+            }
+            None => None,
+        };
         // Serialize the check and replacement across concurrent chats in this process.
         static COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = COMMIT.lock().map_err(|_| "Ошибка блокировки записи")?;
@@ -255,6 +294,10 @@ impl Change {
                     .into(),
             );
         }
+        let Some(tmp) = tmp else {
+            std::fs::remove_file(&self.target).map_err(error)?;
+            return Ok(format!("Файл '{}' удалён.", self.target.display()));
+        };
         if self.original.is_some() {
             tmp.persist(&self.target).map_err(|e| error(e.error))?;
         } else {
@@ -264,7 +307,7 @@ impl Change {
         Ok(format!(
             "Файл '{}' сохранён ({} байт).",
             self.target.display(),
-            self.updated.len()
+            self.updated.as_deref().map_or(0, str::len)
         ))
     }
 }

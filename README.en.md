@@ -21,6 +21,8 @@ The demo uses a sample conversation in the main branch UI. [Chat](docs/screensho
 
 Type `@` and part of a name to attach a workspace file. Files matched by `.gitignore` are not suggested. Jesse adds the first 16 KB of `AGENTS.md` from the workspace root to every request, or `CLAUDE.md` if the former is missing or empty. Check this file in repositories you do not trust before enabling auto-edit.
 
+Each task lists the files it changed. **Откатить** restores them while keeping your own edits to other lines. If you changed the same lines, the file is left as is and Jesse says so. Changes made by terminal commands or MCP tools are not undone. File contents before and after each edit are stored in the local SQLite database until the chat is deleted.
+
 | Protocol | Example base URL | Verification |
 | --- | --- | --- |
 | OpenAI-compatible | `http://localhost:11434/v1` for Ollama or `https://openrouter.ai/api/v1` | Local SSE fixture with usage |

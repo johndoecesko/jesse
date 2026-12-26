@@ -6,6 +6,7 @@ mod db;
 mod project;
 mod providers;
 mod tools;
+mod undo;
 
 use agent::AppState;
 use db::Database;
@@ -66,6 +67,9 @@ pub fn run() {
             commands::read_attached_file,
             commands::suggest_files,
             commands::get_project_rules,
+            commands::list_task_changes,
+            commands::get_task_diff,
+            commands::undo_task,
             commands::cancel_generation,
             commands::respond_tool_approval,
             commands::get_settings,

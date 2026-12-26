@@ -129,6 +129,27 @@ export interface AttachedFile {
   content: string;
 }
 
+export interface TaskFile {
+  path: string;
+  created: boolean;
+  reverted: boolean;
+}
+
+export interface TaskChanges {
+  taskId: string;
+  files: TaskFile[];
+}
+
+export interface FileDiff {
+  before: string;
+  after: string;
+}
+
+export interface UndoResult {
+  path: string;
+  error: string | null;
+}
+
 export interface ProjectRules {
   name: string;
   content: string;

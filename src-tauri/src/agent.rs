@@ -15,6 +15,8 @@ use crate::tools::{
 };
 
 const MAX_TOOL_ITERATIONS: usize = 12;
+const REVERTED_NOTE: &str =
+    "\n[Пользователь позже откатил эту правку. Прочитайте файл заново, прежде чем его менять.]";
 
 pub struct AppState {
     pub db: Arc<Database>,
@@ -138,9 +140,10 @@ async fn run_chat_turn_inner(
     let settings = state.db.get_settings()?;
 
     // Save user message & auto-title
-    state
+    let task_id = state
         .db
-        .add_message(chat_id, "user", user_text, None, None, None)?;
+        .add_message(chat_id, "user", user_text, None, None, None)?
+        .id;
 
     let short_title: String = user_text.trim().chars().take(48).collect();
     if !short_title.is_empty() {
@@ -173,9 +176,13 @@ async fn run_chat_turn_inner(
         }
 
         let stored = state.db.get_chat_messages(chat_id)?;
+        let reverted = state.db.reverted_messages(chat_id)?;
         let api_messages: Vec<ChatMessage> = stored
             .into_iter()
-            .map(|m| {
+            .map(|mut m| {
+                if reverted.contains(&m.id) {
+                    m.content.push_str(REVERTED_NOTE);
+                }
                 let tcs = m
                     .tool_calls_json
                     .as_deref()
@@ -343,7 +350,7 @@ async fn run_chat_turn_inner(
                 let approval_id = Uuid::new_v4().to_string();
                 let preview = change.as_ref().and_then(|c| c.as_ref().ok());
                 let old_content = preview.map(|c| c.original.clone().unwrap_or_default());
-                let new_content = preview.map(|c| c.updated.clone());
+                let new_content = preview.and_then(|c| c.updated.clone());
                 let command = args_val
                     .get("command")
                     .and_then(Value::as_str)
@@ -381,13 +388,27 @@ async fn run_chat_turn_inner(
                 true
             };
 
+            let mut change_id = None;
             let (output, is_error) = if cancel.is_cancelled() {
                 ("Отменено.".into(), true)
             } else if !approved {
                 ("Действие отклонено пользователем.".to_string(), true)
             } else {
                 let result = if let Some(change) = change {
-                    change.and_then(|c| c.apply())
+                    change.and_then(|c| {
+                        let ws = workspace.ok_or("Рабочая папка не выбрана")?;
+                        let id = state.db.add_file_change(chat_id, &task_id, ws, &c)?;
+                        match c.apply() {
+                            Ok(saved) => {
+                                change_id = Some(id);
+                                Ok(saved)
+                            }
+                            Err(error) => {
+                                state.db.delete_file_change(id)?;
+                                Err(error)
+                            }
+                        }
+                    })
                 } else {
                     tokio::select! {
                         biased;
@@ -401,9 +422,17 @@ async fn run_chat_turn_inner(
                 }
             };
 
-            state
-                .db
-                .add_message(chat_id, "tool", &output, None, Some(&tc.id), Some(&tc.name))?;
+            let message = state.db.add_message(
+                chat_id,
+                "tool",
+                &output,
+                None,
+                Some(&tc.id),
+                Some(&tc.name),
+            )?;
+            if let Some(id) = change_id {
+                state.db.link_file_change(id, &message.id)?;
+            }
 
             let _ = app.emit(
                 "chat:tool-result",

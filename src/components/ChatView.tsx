@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AlertCircle,
@@ -18,6 +18,7 @@ import type {
   ChatSummary,
   ModelProfile,
   StoredMessage,
+  TaskChanges,
 } from "../types";
 import { api } from "../api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -25,6 +26,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { JesseLogo } from "./JesseLogo";
 import { FileMentions, useFileMentions } from "./FileMentions";
 import { RulesBadge } from "./RulesBadge";
+import { TaskChangesCard } from "./TaskChangesCard";
 
 interface ChatViewProps {
   chat: ChatSummary | null;
@@ -209,6 +211,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [taskChanges, setTaskChanges] = useState<TaskChanges[]>([]);
   const [attaching, setAttaching] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -216,6 +219,39 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, streamingText, pendingApprovals, errorText]);
+
+  // Список обновляется вместе с сообщениями: после каждой правки и в конце ответа.
+  const chatId = chat?.id ?? null;
+  const loadTaskChanges = useCallback(async () => {
+    return chatId ? api.listTaskChanges(chatId).catch(() => []) : [];
+  }, [chatId]);
+  useEffect(() => {
+    let stale = false;
+    void loadTaskChanges().then((list) => {
+      if (!stale) setTaskChanges(list);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [loadTaskChanges, messages]);
+
+  // Карточка правок стоит после последнего сообщения своей задачи.
+  const renderTaskChanges = (index: number) => {
+    const isLast = index === messages.length - 1;
+    if (!chatId || (isLast ? isGenerating : messages[index + 1].role !== "user")) return null;
+    let start = index;
+    while (start >= 0 && messages[start].role !== "user") start--;
+    const changes = taskChanges.find((t) => t.taskId === messages[start]?.id);
+    if (!changes) return null;
+    return (
+      <TaskChangesCard
+        chatId={chatId}
+        changes={changes}
+        disabled={isGenerating}
+        onUndone={async () => setTaskChanges(await loadTaskChanges())}
+      />
+    );
+  };
 
   // Auto-grow textarea up to 200px
   useEffect(() => {
@@ -317,57 +353,65 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
 
           {messages.map((msg, idx) => {
-            if (msg.role === "tool") {
-              const name = msg.toolName ?? "";
-              if (
-                name === "read_file" ||
-                name === "list_dir" ||
-                name === "search_files"
-              ) {
-                // Find preceding assistant message with toolCallsJson
-                let prevToolCallsJson: string | null = null;
-                for (let j = idx - 1; j >= 0; j--) {
-                  if (messages[j].role === "assistant") {
-                    prevToolCallsJson = messages[j].toolCallsJson;
-                    break;
+            const renderMessage = () => {
+              if (msg.role === "tool") {
+                const name = msg.toolName ?? "";
+                if (
+                  name === "read_file" ||
+                  name === "list_dir" ||
+                  name === "search_files"
+                ) {
+                  // Find preceding assistant message with toolCallsJson
+                  let prevToolCallsJson: string | null = null;
+                  for (let j = idx - 1; j >= 0; j--) {
+                    if (messages[j].role === "assistant") {
+                      prevToolCallsJson = messages[j].toolCallsJson;
+                      break;
+                    }
                   }
+                  return (
+                    <QuietToolPill
+                   
+                      msg={msg}
+                      prevToolCallsJson={prevToolCallsJson}
+                    />
+                  );
                 }
+                if (name === "run_terminal") {
+                  return <TerminalResultCard msg={msg} />;
+                }
+                return <GenericToolCard msg={msg} />;
+              }
+
+              const isUser = msg.role === "user";
+              if (!isUser && !msg.content.trim()) {
+                return null;
+              }
+
+              if (isUser) {
                 return (
-                  <QuietToolPill
-                    key={msg.id}
-                    msg={msg}
-                    prevToolCallsJson={prevToolCallsJson}
-                  />
+                  <div
+                 
+                    className="rounded-[8px] border border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] px-4 py-3 text-[14px] text-[var(--text-primary)]"
+                  >
+                    <div className="whitespace-pre-wrap break-words">
+                      {msg.content}
+                    </div>
+                  </div>
                 );
               }
-              if (name === "run_terminal") {
-                return <TerminalResultCard key={msg.id} msg={msg} />;
-              }
-              return <GenericToolCard key={msg.id} msg={msg} />;
-            }
 
-            const isUser = msg.role === "user";
-            if (!isUser && !msg.content.trim()) {
-              return null;
-            }
-
-            if (isUser) {
               return (
-                <div
-                  key={msg.id}
-                  className="rounded-[8px] border border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] px-4 py-3 text-[14px] text-[var(--text-primary)]"
-                >
-                  <div className="whitespace-pre-wrap break-words">
-                    {msg.content}
-                  </div>
+                <div className="py-1 text-[14px]">
+                  <MarkdownRenderer content={msg.content} />
                 </div>
               );
-            }
-
+            };
             return (
-              <div key={msg.id} className="py-1 text-[14px]">
-                <MarkdownRenderer content={msg.content} />
-              </div>
+              <Fragment key={msg.id}>
+                {renderMessage()}
+                {renderTaskChanges(idx)}
+              </Fragment>
             );
           })}
 

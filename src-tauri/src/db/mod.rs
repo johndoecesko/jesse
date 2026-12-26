@@ -1,7 +1,9 @@
 use crate::context::{Options, Usage};
+use crate::tools::fs::Change;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -82,6 +84,26 @@ impl Default for AppSettings {
     }
 }
 
+/// Правка файла, сделанная Jesse.
+#[derive(Debug, Clone)]
+pub struct FileChange {
+    pub id: i64,
+    pub workspace: String,
+    pub path: String,
+    pub before: Option<String>,
+    pub after: String,
+    pub reverted: bool,
+}
+
+/// То же без содержимого, для списка в интерфейсе.
+#[derive(Debug, Clone)]
+pub struct FileChangeSummary {
+    pub task_id: String,
+    pub path: String,
+    pub created: bool,
+    pub reverted: bool,
+}
+
 fn from_json<T: serde::de::DeserializeOwned + Default>(
     row: &rusqlite::Row<'_>,
     index: usize,
@@ -150,6 +172,21 @@ impl Database {
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS file_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                message_id TEXT,
+                workspace TEXT NOT NULL,
+                path TEXT NOT NULL,
+                before TEXT,
+                after TEXT NOT NULL,
+                reverted INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS file_changes_chat ON file_changes(chat_id);
+            CREATE INDEX IF NOT EXISTS file_changes_task ON file_changes(task_id);
 
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -560,6 +597,121 @@ impl Database {
             tool_name: tool_name.map(|s| s.to_string()),
             created_at: now,
         })
+    }
+
+    /// Записывает правку до изменения файла, чтобы сбой не оставил её без возможности отката.
+    pub fn add_file_change(
+        &self,
+        chat_id: &str,
+        task_id: &str,
+        workspace: &str,
+        change: &Change,
+    ) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO file_changes (chat_id, task_id, workspace, path, before, after)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                chat_id,
+                task_id,
+                workspace,
+                change.path,
+                change.original,
+                change.updated
+            ],
+        )
+        .map_err(|e| format!("Не удалось сохранить данные для отката: {e}"))?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn delete_file_change(&self, id: i64) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM file_changes WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Связывает правку с ответом инструмента, чтобы модель узнала об откате.
+    pub fn link_file_change(&self, id: i64, message_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE file_changes SET message_id = ?1 WHERE id = ?2",
+            params![message_id, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_file_changes(&self, chat_id: &str) -> Result<Vec<FileChangeSummary>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT task_id, path, before IS NULL, reverted
+                 FROM file_changes WHERE chat_id = ?1 ORDER BY id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![chat_id], |row| {
+                Ok(FileChangeSummary {
+                    task_id: row.get(0)?,
+                    path: row.get(1)?,
+                    created: row.get(2)?,
+                    reverted: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn task_changes(&self, task_id: &str) -> Result<Vec<FileChange>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace, path, before, after, reverted
+                 FROM file_changes WHERE task_id = ?1 ORDER BY id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![task_id], |row| {
+                Ok(FileChange {
+                    id: row.get(0)?,
+                    workspace: row.get(1)?,
+                    path: row.get(2)?,
+                    before: row.get(3)?,
+                    after: row.get(4)?,
+                    reverted: row.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn mark_reverted(&self, ids: &[i64]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for id in ids {
+            tx.execute(
+                "UPDATE file_changes SET reverted = 1 WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Ответы инструментов, правки которых пользователь откатил.
+    pub fn reverted_messages(&self, chat_id: &str) -> Result<HashSet<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT message_id FROM file_changes
+                 WHERE chat_id = ?1 AND reverted = 1 AND message_id IS NOT NULL",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![chat_id], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
     pub fn get_settings(&self) -> Result<AppSettings, String> {
