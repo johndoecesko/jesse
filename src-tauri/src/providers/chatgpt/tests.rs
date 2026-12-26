@@ -20,6 +20,7 @@ struct Script {
     audience: Option<String>,
     scope: String,
     expires_in: i64,
+    exchange_error: bool,
     refresh_error: Option<&'static str>,
     reject_token: Option<String>,
     stream: String,
@@ -111,7 +112,9 @@ impl Server {
                         "POST /revoke" => (200, String::new()),
                         "POST /api/accounts/oauth/token" => {
                             let form = form(&body);
-                            if form["grant_type"] == "refresh_token" && s.refresh_error.is_some() {
+                            if form["grant_type"] == "authorization_code" && s.exchange_error {
+                                (400, json!({ "error": "invalid_grant", "error_description": "нет плана" }).to_string())
+                            } else if form["grant_type"] == "refresh_token" && s.refresh_error.is_some() {
                                 (400, json!({ "error": s.refresh_error }).to_string())
                             } else {
                                 if let Some(verifier) = form.get("code_verifier") {
@@ -246,6 +249,21 @@ async fn first_login_registers_and_later_reuses_the_client() {
     assert_eq!(second["client_id"], "issued");
     assert_eq!(second["ext_agent_host_id"], first["ext_agent_host_id"]);
     assert!(!second.contains_key("agent_name_hint"));
+}
+
+#[tokio::test]
+async fn keeps_the_registration_when_the_exchange_fails() {
+    let server = Server::start().await;
+    let account = server.account();
+    server.script.lock().unwrap().exchange_error = true;
+    let error = server.login(&account, OK).await.1.unwrap_err();
+    assert!(error.contains("invalid_grant: нет плана"), "{error}");
+    assert!(!account.status().unwrap().signed_in);
+    server.script.lock().unwrap().exchange_error = false;
+    let (again, status) = server.login(&account, "code=c").await;
+    assert_eq!(again["client_id"], "issued");
+    assert!(!again.contains_key("agent_name_hint"));
+    assert!(status.unwrap().plan);
 }
 
 #[tokio::test]

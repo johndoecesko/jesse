@@ -122,17 +122,27 @@ fn network(error: reqwest::Error) -> String {
     format!("Нет связи с OpenAI: {}", error.without_url())
 }
 
+/// Код и пояснение OpenAI. Остальное тело ответа не показываем: в нём могут быть данные входа.
+fn error_text(status: reqwest::StatusCode, body: &str) -> String {
+    let value: Value = serde_json::from_str(body).unwrap_or_default();
+    let reason = [&value["error_description"], &value["error"]["message"]]
+        .iter()
+        .find_map(|v| v.as_str())
+        .map(|text| format!(": {}", text.chars().take(300).collect::<String>()))
+        .unwrap_or_default();
+    format!("OpenAI ответил {status} {}{reason}", error_code(body))
+}
+
 enum TokenError {
-    /// Сохранённые токены больше не действуют, нужен новый вход.
-    Expired,
+    /// OpenAI больше не принимает код или токен, нужен новый вход.
+    Expired(String),
     Other(String),
 }
 
 impl From<TokenError> for String {
     fn from(error: TokenError) -> Self {
         match error {
-            TokenError::Expired => "OpenAI больше не принимает этот вход.".into(),
-            TokenError::Other(text) => text,
+            TokenError::Expired(text) | TokenError::Other(text) => text,
         }
     }
 }
@@ -251,7 +261,9 @@ impl Account {
                 return Err("Вы не разрешили доступ, поэтому вход не выполнен.".into());
             }
             // Прежняя регистрация могла стать недействительной. Следующая попытка начнёт заново.
-            self.db.delete_value(CLIENT_KEY)?;
+            if !matches!(error.as_str(), "server_error" | "temporarily_unavailable") {
+                self.db.delete_value(CLIENT_KEY)?;
+            }
             return Err(format!("OpenAI отклонил вход: {error}. Попробуйте снова."));
         }
         let client_id = answer
@@ -262,6 +274,9 @@ impl Account {
         let code = answer
             .remove("code")
             .ok_or("OpenAI не прислал код входа. Попробуйте снова.")?;
+        // Сохраняем до обмена кода: при отказе повторный вход с этим идентификатором
+        // показывает в браузере причину, а новая регистрация снова скрыла бы её.
+        self.db.set_value(CLIENT_KEY, &client_id)?;
 
         let _guard = self.session.lock().await;
         let result = self
@@ -277,10 +292,12 @@ impl Account {
         let tokens = match result {
             Ok(tokens) => tokens,
             Err(error) => {
-                if matches!(error, TokenError::Expired) {
-                    self.db.delete_value(CLIENT_KEY)?;
-                }
-                return Err(format!("Вход не завершён. {}", String::from(error)));
+                let hint = if matches!(error, TokenError::Expired(_)) {
+                    " Нажмите «Продолжить с ChatGPT» ещё раз: OpenAI покажет причину в браузере. Чаще всего так бывает, если у выбранного аккаунта нет платного плана."
+                } else {
+                    ""
+                };
+                return Err(format!("Вход не завершён. {}.{hint}", String::from(error)));
             }
         };
         let id_token = tokens
@@ -299,7 +316,6 @@ impl Account {
             plan: has_plan(scope.as_deref().unwrap_or_default()),
         };
         self.save(&session)?;
-        self.db.set_value(CLIENT_KEY, &session.client_id)?;
         self.status()
     }
 
@@ -319,16 +335,15 @@ impl Account {
         let status = response.status();
         let body = response.text().await.map_err(other)?;
         if !status.is_success() {
-            // Тело ответа не показываем: в нём могут быть данные входа.
+            let text = error_text(status, &body);
             return Err(match error_code(&body).as_str() {
                 "invalid_grant"
-                | "invalid_client"
                 | "invalid_refresh_token"
                 | "token_expired"
                 | "refresh_token_expired"
                 | "refresh_token_invalidated"
-                | "refresh_token_reused" => TokenError::Expired,
-                code => TokenError::Other(format!("OpenAI ответил ошибкой {status} {code}")),
+                | "refresh_token_reused" => TokenError::Expired(text),
+                _ => TokenError::Other(text),
             });
         }
         serde_json::from_str(&body)
@@ -413,7 +428,7 @@ impl Account {
             return Ok(session.access_token);
         }
         let result = match &session.refresh_token {
-            None => Err(TokenError::Expired),
+            None => Err(TokenError::Expired("Нет токена обновления".into())),
             Some(refresh_token) => {
                 self.request_tokens(&[
                     ("grant_type", "refresh_token"),
@@ -426,9 +441,9 @@ impl Account {
         };
         let tokens = match result {
             Ok(tokens) => tokens,
-            Err(TokenError::Expired) => {
+            Err(TokenError::Expired(text)) => {
                 self.db.delete_value(SESSION_KEY)?;
-                return Err("Вход в ChatGPT больше не действует. Откройте Настройки → Профили моделей и войдите снова.".into());
+                return Err(format!("Вход в ChatGPT больше не действует. Откройте Настройки → Профили моделей и войдите снова. {text}"));
             }
             Err(error) => return Err(error.into()),
         };
