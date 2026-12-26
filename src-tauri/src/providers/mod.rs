@@ -152,6 +152,7 @@ mod tests {
             protocol: protocol.into(),
             base_url,
             api_key: String::new(),
+            key_error: false,
             model: "test".into(),
             is_active: true,
             created_at: String::new(),

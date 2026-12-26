@@ -1,5 +1,6 @@
 use crate::context::{Options, Usage};
 use crate::images::Image;
+use crate::secrets;
 use crate::tools::fs::Change;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -17,6 +18,8 @@ pub struct ModelProfile {
     pub protocol: String,
     pub base_url: String,
     pub api_key: String,
+    /// Ключ сохранён, но эта учётная запись Windows не может его расшифровать.
+    pub key_error: bool,
     pub model: String,
     #[serde(default)]
     pub options: Options,
@@ -107,6 +110,54 @@ pub struct FileChangeSummary {
     pub reverted: bool,
 }
 
+/// Шифрует ключи прежних версий. Меняются либо все записи, либо ни одной.
+fn protect_saved_keys(conn: &Connection) -> Result<(), String> {
+    let keys: Vec<(String, String)> = conn
+        .prepare("SELECT id, api_key FROM profiles WHERE api_key <> ''")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(|e| e.to_string())?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut changed = false;
+    for (id, key) in keys {
+        if secrets::is_protected(&key) {
+            continue;
+        }
+        let stored = secrets::protect(&key)?;
+        changed |= stored != key;
+        tx.execute(
+            "UPDATE profiles SET api_key = ?1 WHERE id = ?2",
+            params![stored, id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    if changed {
+        // Старые копии ключей могли остаться в свободных страницах файла.
+        conn.execute_batch("VACUUM").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn profile_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ModelProfile> {
+    // Один нечитаемый ключ не должен скрывать остальные профили.
+    let key = secrets::reveal(&row.get::<_, String>(4)?);
+    Ok(ModelProfile {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        protocol: row.get(2)?,
+        base_url: row.get(3)?,
+        key_error: key.is_err(),
+        api_key: key.unwrap_or_default(),
+        model: row.get(5)?,
+        is_active: row.get::<_, i64>(6)? != 0,
+        created_at: row.get(7)?,
+        options: from_json(row, 8)?,
+    })
+}
+
 fn image_from_row(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Image> {
     Ok(Image {
         media_type: row.get(first)?,
@@ -152,6 +203,7 @@ impl Database {
         conn.execute_batch(
             "
             PRAGMA foreign_keys = ON;
+            PRAGMA secure_delete = ON;
 
             CREATE TABLE IF NOT EXISTS profiles (
                 id TEXT PRIMARY KEY,
@@ -238,6 +290,10 @@ impl Database {
                 .map_err(|e| e.to_string())?;
             }
         }
+        // Если шифрование не сработало, ключи остаются прежними, и Jesse запускается как обычно.
+        if let Err(error) = protect_saved_keys(&conn) {
+            eprintln!("API-ключи не зашифрованы: {error}");
+        }
         Ok(())
     }
 
@@ -251,19 +307,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
 
         let rows = stmt
-            .query_map([], |row| {
-                Ok(ModelProfile {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    protocol: row.get(2)?,
-                    base_url: row.get(3)?,
-                    api_key: row.get(4)?,
-                    model: row.get(5)?,
-                    is_active: row.get::<_, i64>(6)? != 0,
-                    created_at: row.get(7)?,
-                    options: from_json(row, 8)?,
-                })
-            })
+            .query_map([], profile_from_row)
             .map_err(|e| e.to_string())?;
 
         let mut list = Vec::new();
@@ -282,21 +326,9 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
 
-        stmt.query_row([], |row| {
-            Ok(ModelProfile {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                protocol: row.get(2)?,
-                base_url: row.get(3)?,
-                api_key: row.get(4)?,
-                model: row.get(5)?,
-                is_active: row.get::<_, i64>(6)? != 0,
-                created_at: row.get(7)?,
-                options: from_json(row, 8)?,
-            })
-        })
-        .optional()
-        .map_err(|e| e.to_string())
+        stmt.query_row([], profile_from_row)
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     pub fn get_profile_by_id(&self, id: &str) -> Result<Option<ModelProfile>, String> {
@@ -308,21 +340,9 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
 
-        stmt.query_row(params![id], |row| {
-            Ok(ModelProfile {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                protocol: row.get(2)?,
-                base_url: row.get(3)?,
-                api_key: row.get(4)?,
-                model: row.get(5)?,
-                is_active: row.get::<_, i64>(6)? != 0,
-                created_at: row.get(7)?,
-                options: from_json(row, 8)?,
-            })
-        })
-        .optional()
-        .map_err(|e| e.to_string())
+        stmt.query_row(params![id], profile_from_row)
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     pub fn save_profile(&self, input: ProfileInput) -> Result<ModelProfile, String> {
@@ -332,14 +352,28 @@ impl Database {
         let options = serde_json::to_string(&input.options).map_err(|e| e.to_string())?;
         let trimmed_url = input.base_url.trim().trim_end_matches('/').to_string();
 
+        let mut stored_key = secrets::protect(input.api_key.trim())?;
         if let Some(existing_id) = input.id.filter(|s| !s.is_empty()) {
+            if stored_key.is_empty() {
+                // Нечитаемый ключ форма показывает пустым. Не стираем его без замены.
+                let old: String = conn
+                    .query_row(
+                        "SELECT api_key FROM profiles WHERE id = ?1",
+                        params![existing_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if secrets::reveal(&old).is_err() {
+                    stored_key = old;
+                }
+            }
             conn.execute(
                 "UPDATE profiles SET name = ?1, protocol = ?2, base_url = ?3, api_key = ?4, model = ?5, options = ?7 WHERE id = ?6",
                 params![
                     input.name.trim(),
                     input.protocol,
                     trimmed_url,
-                    input.api_key.trim(),
+                    stored_key,
                     input.model.trim(),
                     existing_id, options
                 ],
@@ -365,7 +399,7 @@ impl Database {
                 input.name.trim(),
                 input.protocol,
                 trimmed_url,
-                input.api_key.trim(),
+                stored_key,
                 input.model.trim(),
                 is_active,
                 now, options
@@ -379,6 +413,7 @@ impl Database {
             protocol: input.protocol,
             base_url: trimmed_url,
             api_key: input.api_key.trim().to_string(),
+            key_error: false,
             model: input.model.trim().to_string(),
             is_active: is_active != 0,
             options: input.options,
@@ -936,4 +971,82 @@ fn images_follow_their_message() {
     );
     db.delete_chat(&chat).unwrap();
     assert!(db.get_image(ids[0]).is_err());
+}
+
+#[test]
+fn saved_keys_are_encrypted_without_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jesse.db");
+    let input = |id: Option<String>, name: &str, key: &str| ProfileInput {
+        id,
+        name: name.into(),
+        protocol: "anthropic".into(),
+        base_url: "x".into(),
+        api_key: key.into(),
+        model: "m".into(),
+        options: Options::default(),
+    };
+    let db = Database::open(&path).unwrap();
+    for name in ["a", "b", "local"] {
+        db.save_profile(input(None, name, "")).unwrap();
+    }
+    // Состояние базы прежней версии: ключи записаны открытым текстом.
+    db.conn
+        .lock()
+        .unwrap()
+        .execute_batch("UPDATE profiles SET api_key = 'sk-secret-' || name WHERE name <> 'local'")
+        .unwrap();
+    drop(db);
+    let contains = |text: &str| {
+        let bytes = std::fs::read(&path).unwrap();
+        bytes.windows(text.len()).any(|w| w == text.as_bytes())
+    };
+    assert!(contains("sk-secret"));
+
+    for _ in 0..2 {
+        let db = Database::open(&path).unwrap();
+        let profiles = db.list_profiles().unwrap();
+        let keys: Vec<_> = profiles.iter().map(|p| p.api_key.as_str()).collect();
+        assert_eq!(keys, ["sk-secret-a", "sk-secret-b", ""]);
+        assert!(profiles.iter().all(|p| !p.key_error));
+        drop(db);
+        assert!(!contains("sk-secret"));
+    }
+
+    let db = Database::open(&path).unwrap();
+    let id = db.list_profiles().unwrap()[0].id.clone();
+    db.save_profile(input(Some(id.clone()), "a", " sk-secret-new "))
+        .unwrap();
+    assert_eq!(db.list_profiles().unwrap()[0].api_key, "sk-secret-new");
+    assert!(!contains("sk-secret"));
+
+    // Ключ другой учётной записи: профиль виден, запись не стирается пустым полем.
+    let raw = |db: &Database| -> String {
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT api_key FROM profiles WHERE id = ?1", [&id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE profiles SET api_key = 'dpapi:AAAA' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    assert!(db.get_profile_by_id(&id).unwrap().unwrap().key_error);
+    assert!(
+        db.save_profile(input(Some(id.clone()), "a", ""))
+            .unwrap()
+            .key_error
+    );
+    assert_eq!(raw(&db), "dpapi:AAAA");
+    let fixed = db
+        .save_profile(input(Some(id.clone()), "a", "sk-2"))
+        .unwrap();
+    assert!(!fixed.key_error && fixed.api_key == "sk-2" && raw(&db) != "sk-2");
 }

@@ -4,7 +4,7 @@
 Создать лёгкое десктопное приложение **Jesse** для Windows 11 на **Rust + Tauri 2.0 + React/TypeScript** — локальный AI-напарник для работы с кодом, файлами, терминалом и MCP-серверами.
 
 ## Архитектура
-1. **Хранилище (`src-tauri/src/db/`)**: SQLite в `AppData` (`profiles`, `chats`, `messages`, `settings`). API-ключи не логируются.
+1. **Хранилище (`src-tauri/src/db/`)**: SQLite в `AppData` (`profiles`, `chats`, `messages`, `settings`). API-ключи шифруются через DPAPI и не логируются.
 2. **Провайдеры LLM (`src-tauri/src/providers/`)**:
    - `LlmProvider` trait с методами `stream_chat` и `list_models`.
    - `openai_compat`: OpenRouter, DeepSeek, Ollama, LM Studio, vLLM.

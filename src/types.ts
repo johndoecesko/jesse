@@ -6,6 +6,8 @@ export interface ModelProfile {
   protocol: ProviderProtocol;
   baseUrl: string;
   apiKey: string;
+  /** Ключ сохранён, но расшифровать его не удалось. */
+  keyError: boolean;
   model: string;
   options: ModelOptions;
   isActive: boolean;

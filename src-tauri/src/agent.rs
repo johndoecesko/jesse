@@ -18,6 +18,7 @@ use crate::tools::{
 const MAX_TOOL_ITERATIONS: usize = 12;
 const SKIPPED_IMAGE_NOTE: &str =
     "\n[Изображения из этого сообщения не переданы: в профиле модели они отключены.]";
+const KEY_ERROR: &str = "Не удалось расшифровать API-ключ профиля: он сохранён в другой учётной записи Windows. Откройте Настройки → Профили моделей → Изм. и введите ключ заново.";
 const REVERTED_NOTE: &str =
     "\n[Пользователь позже откатил эту правку. Прочитайте файл заново, прежде чем его менять.]";
 
@@ -136,6 +137,10 @@ async fn run_chat_turn_inner(
     let profile = state.db.get_active_profile()?.ok_or_else(|| {
         "Не выбран активный профиль модели. Откройте Настройки → Профили моделей.".to_string()
     })?;
+
+    if profile.key_error {
+        return Err(KEY_ERROR.into());
+    }
 
     let chat = state
         .db

@@ -42,7 +42,7 @@ Jesse drops the oldest complete turns from outgoing requests to fit the estimate
 
 ## Data and updates
 
-SQLite stores messages, settings and API keys locally in plaintext. A hosted model receives the included messages, attachments and tool output. Terminal commands and MCP servers run with your user permissions. Review actions and use trusted servers.
+SQLite stores messages and settings locally in plaintext, including tokens in the MCP configuration. Profile API keys are encrypted with Windows DPAPI for your Windows account. Enter them again on another computer. A hosted model receives the included messages, attachments and tool output. Terminal commands and MCP servers run with your user permissions. Review actions and use trusted servers.
 
 From 0.2.0, **Настройки → Общие** offers manual and optional startup update checks via GitHub. Installation requires your confirmation and a valid signed package. Older clients need a manual upgrade. The updater requires a published release with `latest.json`.
 

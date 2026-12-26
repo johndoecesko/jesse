@@ -5,6 +5,7 @@ mod commands;
 mod db;
 mod images;
 mod project;
+mod secrets;
 mod providers;
 mod tools;
 mod undo;

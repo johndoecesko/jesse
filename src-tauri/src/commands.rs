@@ -45,6 +45,7 @@ pub async fn fetch_provider_models(
         protocol,
         base_url: base_url.trim().trim_end_matches('/').to_string(),
         api_key,
+        key_error: false,
         model: String::new(),
         options: Default::default(),
         is_active: false,

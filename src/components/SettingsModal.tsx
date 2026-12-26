@@ -149,7 +149,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setOptions(p.options);
     setModel(p.model);
     setLoadedModels([]);
-    setProfileStatus(null);
+    setProfileStatus(
+      p.keyError
+        ? "Ключ этого профиля не удалось расшифровать: он сохранён в другой учётной записи Windows. Введите его заново."
+        : null
+    );
   };
 
   const handleFetchModels = async () => {
