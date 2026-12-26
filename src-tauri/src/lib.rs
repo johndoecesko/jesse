@@ -3,6 +3,7 @@ mod updates;
 mod agent;
 mod commands;
 mod db;
+mod project;
 mod providers;
 mod tools;
 
@@ -63,6 +64,8 @@ pub fn run() {
             commands::get_chat_messages,
             commands::send_message,
             commands::read_attached_file,
+            commands::suggest_files,
+            commands::get_project_rules,
             commands::cancel_generation,
             commands::respond_tool_approval,
             commands::get_settings,

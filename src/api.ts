@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  AttachedFile,
   ChatSummary,
   McpServerStatus,
   ModelProfile,
   ProfileInput,
+  ProjectRules,
   ProviderProtocol,
   StoredMessage,
 } from "./types";
@@ -48,7 +50,11 @@ export const api = {
       autoApproveEdits,
     }),
   readAttachedFile: (workspace: string, path: string) =>
-    invoke<string>("read_attached_file", { workspace, path }),
+    invoke<AttachedFile>("read_attached_file", { workspace, path }),
+  suggestFiles: (workspace: string, query: string) =>
+    invoke<string[]>("suggest_files", { workspace, query }),
+  getProjectRules: (workspace: string) =>
+    invoke<ProjectRules | null>("get_project_rules", { workspace }),
   cancelGeneration: (chatId: string) => invoke<void>("cancel_generation", { chatId }),
   respondToolApproval: (approvalId: string, approved: boolean) =>
     invoke<void>("respond_tool_approval", { approvalId, approved }),

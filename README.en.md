@@ -19,6 +19,8 @@ The demo uses a sample conversation in the main branch UI. [Chat](docs/screensho
 2. Open **Настройки → Профили моделей**. Enter the endpoint, model name and API key if required. Select the profile and a workspace.
 3. Ask a question. Review diffs before selecting **Применить**. Terminal and MCP actions require approval. Auto-edit skips approval for file changes.
 
+Type `@` and part of a name to attach a workspace file. Files matched by `.gitignore` are not suggested. Jesse adds the first 16 KB of `AGENTS.md` from the workspace root to every request, or `CLAUDE.md` if the former is missing or empty. Check this file in repositories you do not trust before enabling auto-edit.
+
 | Protocol | Example base URL | Verification |
 | --- | --- | --- |
 | OpenAI-compatible | `http://localhost:11434/v1` for Ollama or `https://openrouter.ai/api/v1` | Local SSE fixture with usage |

@@ -12,17 +12,19 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import type { ChatSummary, ApprovalRequest, ModelProfile, StoredMessage } from "../types";
+import type {
+  ApprovalRequest,
+  AttachedFile,
+  ChatSummary,
+  ModelProfile,
+  StoredMessage,
+} from "../types";
 import { api } from "../api";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalCard } from "./ApprovalCard";
 import { JesseLogo } from "./JesseLogo";
-
-export interface AttachedFile {
-  path: string;
-  name: string;
-  content: string;
-}
+import { FileMentions, useFileMentions } from "./FileMentions";
+import { RulesBadge } from "./RulesBadge";
 
 interface ChatViewProps {
   chat: ChatSummary | null;
@@ -207,6 +209,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [attaching, setAttaching] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -221,6 +224,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [input]);
+
+  const attachFile = async (path: string) => {
+    if (!workspacePath) return;
+    setAttaching((n) => n + 1);
+    try {
+      const file = await api.readAttachedFile(workspacePath, path);
+      setAttachments((prev) =>
+        prev.some((a) => a.path === file.path) ? prev : [...prev, file]
+      );
+    } catch (err) {
+      setAttachError(String(err));
+    } finally {
+      setAttaching((n) => n - 1);
+    }
+  };
+
+  const mentions = useFileMentions({
+    input,
+    setInput,
+    textareaRef,
+    workspacePath,
+    onPick: (path) => {
+      setAttachError(null);
+      void attachFile(path);
+    },
+  });
 
   const handleAttachFile = async () => {
     setAttachError(null);
@@ -237,23 +266,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const paths = Array.isArray(selected) ? selected : [selected];
 
     for (const fullPath of paths) {
-      try {
-        const content = await api.readAttachedFile(workspacePath, fullPath);
-        const name = fullPath.split(/[/\\]+/).pop() ?? fullPath;
-        setAttachments((prev) => {
-          if (prev.some((a) => a.path === fullPath)) return prev;
-          return [...prev, { path: fullPath, name, content }];
-        });
-      } catch (err) {
-        setAttachError(String(err));
-      }
+      await attachFile(fullPath);
     }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = input.trim();
-    if ((!trimmed && attachments.length === 0) || isGenerating) return;
+    if ((!trimmed && attachments.length === 0) || isGenerating || attaching > 0) return;
     const currentAttachments = [...attachments];
     setInput("");
     setAttachments([]);
@@ -262,6 +282,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentions.handleKeyDown(e)) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSubmit(e);
@@ -385,14 +406,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
         <form
           onSubmit={handleSubmit}
-          className="mx-auto max-w-3xl rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)]"
+          className="relative mx-auto max-w-3xl rounded-[8px] border border-[var(--border-strong)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)]"
         >
+          <FileMentions mentions={mentions} />
+
           {/* Attached files chips */}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] px-3 py-2">
               {attachments.map((file) => (
                 <span
                   key={file.path}
+                  title={file.path}
                   className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
                 >
                   <FileText className="h-3 w-3 text-[var(--accent)]" />
@@ -422,26 +446,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <textarea
             ref={textareaRef}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value);
+              mentions.trackCaret(e);
+            }}
+            onSelect={mentions.trackCaret}
+            onBlur={mentions.close}
             onKeyDown={handleKeyDown}
+            {...mentions.inputProps}
             rows={2}
-            placeholder="Напишите задачу для Jesse..."
+            placeholder={
+              workspacePath
+                ? "Напишите задачу для Jesse. @ — добавить файл"
+                : "Напишите задачу для Jesse..."
+            }
             className="max-h-[200px] min-h-[52px] w-full resize-none bg-transparent px-3.5 pt-3 pb-2 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
           />
 
           {/* Bottom bar inside Input Dock */}
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3 py-2">
-            <button
-              type="button"
-              onClick={handleAttachFile}
-              className="inline-flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            >
-              <Paperclip className="h-3.5 w-3.5" />
-              <span>Прикрепить файл из проекта</span>
-            </button>
+            <div className="flex min-w-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={handleAttachFile}
+                title="Прикрепить файл из проекта"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              >
+                <Paperclip className="h-3.5 w-3.5" />
+                <span>Прикрепить файл</span>
+              </button>
+              <RulesBadge workspacePath={workspacePath} refreshKey={isGenerating} />
+            </div>
 
-            <div className="flex items-center gap-3">
-              <span className="hidden text-[11px] text-[var(--text-muted)] sm:inline">
+            <div className="flex shrink-0 items-center gap-3">
+              <span className="hidden whitespace-nowrap text-[11px] text-[var(--text-muted)] lg:inline">
                 Enter — отправить · Shift+Enter — строка
               </span>
               {isGenerating ? (
@@ -456,7 +494,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               ) : (
                 <button
                   type="submit"
-                  disabled={!input.trim() && attachments.length === 0}
+                  disabled={attaching > 0 || (!input.trim() && attachments.length === 0)}
                   className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-foreground)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Send className="h-3.5 w-3.5" />

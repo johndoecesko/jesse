@@ -158,6 +158,10 @@ async fn run_chat_turn_inner(
     }
     if let Some(ws) = workspace {
         sys_prompt.push_str(&format!("\n\nАктивная рабочая папка (Workspace): {ws}"));
+        // Ошибку чтения правил показывает интерфейс. Чат при этом продолжает работать.
+        if let Ok(Some(rules)) = crate::project::load_rules(ws) {
+            sys_prompt.push_str(&rules.prompt());
+        }
     } else {
         sys_prompt
             .push_str("\n\nРабочая папка не выбрана. Файловые инструменты и терминал недоступны.");

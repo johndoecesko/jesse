@@ -4,6 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{run_chat_turn, AppState};
 use crate::db::{AppSettings, ChatSummary, ModelProfile, ProfileInput, StoredMessage};
+use crate::project::{self, Attachment, Rules};
 use crate::providers::create_provider;
 use crate::tools::mcp::McpServerStatus;
 
@@ -114,8 +115,21 @@ pub async fn send_message(
 }
 
 #[tauri::command]
-pub fn read_attached_file(workspace: String, path: String) -> Result<String, String> {
-    crate::tools::fs::read_file(&workspace, &path)
+pub fn read_attached_file(workspace: String, path: String) -> Result<Attachment, String> {
+    project::read_attachment(&workspace, &path)
+}
+
+#[tauri::command]
+pub async fn suggest_files(workspace: String, query: String) -> Result<Vec<String>, String> {
+    // Обход большой папки не должен занимать поток интерфейса.
+    tokio::task::spawn_blocking(move || project::suggest_files(&workspace, &query))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn get_project_rules(workspace: String) -> Result<Option<Rules>, String> {
+    project::load_rules(&workspace)
 }
 
 #[tauri::command]

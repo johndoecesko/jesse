@@ -122,3 +122,15 @@ export interface Usage {
   cost: number | null;
   estimated: boolean;
 }
+
+export interface AttachedFile {
+  path: string;
+  name: string;
+  content: string;
+}
+
+export interface ProjectRules {
+  name: string;
+  content: string;
+  truncated: boolean;
+}

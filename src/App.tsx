@@ -6,6 +6,7 @@ import { api } from "./api";
 import type {
   AppSettings,
   ApprovalRequest,
+  AttachedFile,
   ChatDeltaEvent,
   ChatDoneEvent,
   ChatErrorEvent,
@@ -17,7 +18,7 @@ import type {
 } from "./types";
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
-import { ChatView, type AttachedFile } from "./components/ChatView";
+import { ChatView } from "./components/ChatView";
 import { SettingsModal } from "./components/SettingsModal";
 
 type ChatState = {
