@@ -42,6 +42,9 @@ export interface StoredMessage {
   toolCallId: string | null;
   toolName: string | null;
   createdAt: string;
+  imageIds: number[];
+  /** Только у ещё не сохранённого сообщения. */
+  images?: ChatImage[];
 }
 
 export interface AppSettings {
@@ -109,6 +112,7 @@ export interface ModelOptions {
   outputPrice: number | null;
   requestUsage: boolean;
   prompt: string;
+  images: boolean;
 }
 
 export interface Usage {
@@ -121,6 +125,14 @@ export interface Usage {
   omitted: number;
   cost: number | null;
   estimated: boolean;
+}
+
+export interface ChatImage {
+  mediaType: string;
+  /** Содержимое в base64. */
+  data: string;
+  width: number;
+  height: number;
 }
 
 export interface AttachedFile {

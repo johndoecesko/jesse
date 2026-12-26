@@ -21,7 +21,7 @@ import { api } from "../api";
 
 const defaults: ModelOptions = {
   window: 32768, maxOutput: 4096, timeout: 120, temperature: null,
-  inputPrice: null, outputPrice: null, requestUsage: false, prompt: "",
+  inputPrice: null, outputPrice: null, requestUsage: false, prompt: "", images: true,
 };
 
 const fields = [
@@ -491,6 +491,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       Запрашивать статистику потока (если шлюз поддерживает stream_options)
                     </label>
                   )}
+                  <label className="mb-3 flex items-center gap-2">
+                    <input type="checkbox" checked={options.images} onChange={e => setOptions({...options, images:e.target.checked})} />
+                    Модель принимает изображения
+                  </label>
                   <label>Дополнительная инструкция для модели
                     <textarea rows={2} className="mt-1 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2"
                       value={options.prompt} onChange={e => setOptions({...options, prompt:e.target.value})} />

@@ -122,9 +122,31 @@ impl LlmProvider for AnthropicProvider {
                     }
                 }
                 "user" => {
+                    let content = if msg.images.is_empty() {
+                        json!(msg.content)
+                    } else {
+                        let mut blocks: Vec<Value> = msg
+                            .images
+                            .into_iter()
+                            .map(|image| {
+                                json!({
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": image.media_type,
+                                        "data": image.data
+                                    }
+                                })
+                            })
+                            .collect();
+                        if !msg.content.trim().is_empty() {
+                            blocks.push(json!({ "type": "text", "text": msg.content }));
+                        }
+                        Value::Array(blocks)
+                    };
                     api_messages.push(json!({
                         "role": "user",
-                        "content": msg.content
+                        "content": content
                     }));
                 }
                 _ => {}

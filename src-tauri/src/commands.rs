@@ -4,6 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{run_chat_turn, AppState};
 use crate::db::{AppSettings, ChatSummary, ModelProfile, ProfileInput, StoredMessage};
+use crate::images::{self, Image};
 use crate::project::{self, Attachment, Rules};
 use crate::providers::create_provider;
 use crate::tools::mcp::McpServerStatus;
@@ -100,7 +101,15 @@ pub async fn send_message(
     chat_id: String,
     content: String,
     auto_approve_edits: Option<bool>,
+    images: Option<Vec<Image>>,
 ) -> Result<(), String> {
+    let images = images.unwrap_or_default();
+    if images.len() > images::MAX_IMAGES {
+        return Err(format!(
+            "К сообщению можно добавить до {} изображений.",
+            images::MAX_IMAGES
+        ));
+    }
     let cancel = CancellationToken::new();
     let mut active = state.active_cancel.lock().await;
     if active.contains_key(&chat_id) {
@@ -110,7 +119,7 @@ pub async fn send_message(
     let state_arc = Arc::clone(&state);
     let auto_edits = auto_approve_edits.unwrap_or(false);
     tokio::spawn(async move {
-        run_chat_turn(app, state_arc, chat_id, content, auto_edits, cancel).await;
+        run_chat_turn(app, state_arc, chat_id, content, images, auto_edits, cancel).await;
     });
     Ok(())
 }
@@ -131,6 +140,18 @@ pub async fn suggest_files(workspace: String, query: String) -> Result<Vec<Strin
 #[tauri::command]
 pub fn get_project_rules(workspace: String) -> Result<Option<Rules>, String> {
     project::load_rules(&workspace)
+}
+
+#[tauri::command]
+pub async fn prepare_image(data: String) -> Result<Image, String> {
+    tokio::task::spawn_blocking(move || images::prepare(&data))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn get_image(state: State<'_, Arc<AppState>>, id: i64) -> Result<Image, String> {
+    state.db.get_image(id)
 }
 
 #[tauri::command]

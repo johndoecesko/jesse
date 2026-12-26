@@ -7,6 +7,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::db::ModelProfile;
+use crate::images::Image;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
@@ -29,6 +30,8 @@ pub struct ChatMessage {
     pub tool_calls: Option<Vec<ToolCallRequest>>,
     pub tool_call_id: Option<String>,
     pub tool_name: Option<String>,
+    #[serde(default)]
+    pub images: Vec<Image>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +110,22 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    fn message(text: &str) -> ChatMessage {
+        ChatMessage {
+            role: "user".into(),
+            content: text.into(),
+            tool_calls: None,
+            tool_call_id: None,
+            tool_name: None,
+            images: vec![Image {
+                media_type: "image/png".into(),
+                data: "QUJD".into(),
+                width: 1,
+                height: 1,
+            }],
+        }
+    }
+
     async fn exercise(protocol: &str, events: &str) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -147,7 +166,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         create_provider(&profile)
             .unwrap()
-            .stream_chat(vec![], vec![], None, tx)
+            .stream_chat(vec![message("что это?"), message(" ")], vec![], None, tx)
             .await
             .unwrap();
         let request = server.await.unwrap();
@@ -157,6 +176,22 @@ mod tests {
             request.get("stream_options").is_some(),
             protocol == "openai_compat"
         );
+        let (with_text, image_only) = (
+            &request["messages"][0]["content"],
+            &request["messages"][1]["content"],
+        );
+        assert_eq!(image_only.as_array().unwrap().len(), 1);
+        if protocol == "anthropic" {
+            assert_eq!(with_text[0]["source"]["media_type"], "image/png");
+            assert_eq!(with_text[0]["source"]["data"], "QUJD");
+            assert_eq!(with_text[1]["text"], "что это?");
+        } else {
+            assert_eq!(with_text[0]["text"], "что это?");
+            assert_eq!(
+                with_text[1]["image_url"]["url"],
+                "data:image/png;base64,QUJD"
+            );
+        }
         let (mut input, mut output) = (None, None);
         let mut text = String::new();
         while let Some(chunk) = rx.recv().await {

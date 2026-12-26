@@ -10,6 +10,7 @@ import type {
   ChatDeltaEvent,
   ChatDoneEvent,
   ChatErrorEvent,
+  ChatImage,
   ChatSummary,
   McpServerStatus,
   ModelProfile,
@@ -221,7 +222,8 @@ export function App() {
 
   const handleSendMessage = async (
     text: string,
-    attachments: AttachedFile[]
+    attachments: AttachedFile[],
+    images: ChatImage[] = []
   ) => {
     if (!activeChatId) return;
     ++historyRequest.current;
@@ -244,11 +246,13 @@ export function App() {
       toolCallId: null,
       toolName: null,
       createdAt: new Date().toISOString(),
+      imageIds: [],
+      images,
     };
     if (!["/compact", "/restore"].includes(fullPrompt.trim())) setMessages((prev) => [...prev, tempMsg]);
 
     try {
-      await api.sendMessage(activeChatId, fullPrompt, autoApproveEdits);
+      await api.sendMessage(activeChatId, fullPrompt, autoApproveEdits, images);
     } catch (err) {
       updateChat(activeChatId, () => ({ ...idle, errorText: String(err) }));
     }

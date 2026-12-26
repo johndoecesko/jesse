@@ -3,6 +3,7 @@ mod updates;
 mod agent;
 mod commands;
 mod db;
+mod images;
 mod project;
 mod providers;
 mod tools;
@@ -67,6 +68,8 @@ pub fn run() {
             commands::read_attached_file,
             commands::suggest_files,
             commands::get_project_rules,
+            commands::prepare_image,
+            commands::get_image,
             commands::list_task_changes,
             commands::get_task_diff,
             commands::undo_task,

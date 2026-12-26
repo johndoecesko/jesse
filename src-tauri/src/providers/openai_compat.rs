@@ -111,9 +111,22 @@ impl LlmProvider for OpenAiCompatProvider {
                     }));
                 }
                 _ => {
+                    let content = if msg.images.is_empty() {
+                        json!(msg.content)
+                    } else {
+                        let mut parts = Vec::new();
+                        if !msg.content.trim().is_empty() {
+                            parts.push(json!({ "type": "text", "text": msg.content }));
+                        }
+                        parts.extend(msg.images.into_iter().map(|image| {
+                            let url = format!("data:{};base64,{}", image.media_type, image.data);
+                            json!({ "type": "image_url", "image_url": { "url": url } })
+                        }));
+                        Value::Array(parts)
+                    };
                     api_messages.push(json!({
                         "role": msg.role,
-                        "content": msg.content
+                        "content": content
                     }));
                 }
             }

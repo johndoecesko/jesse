@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   AttachedFile,
+  ChatImage,
   ChatSummary,
   FileDiff,
   McpServerStatus,
@@ -45,12 +46,14 @@ export const api = {
   sendMessage: (
     chatId: string,
     content: string,
-    autoApproveEdits = false
+    autoApproveEdits = false,
+    images: ChatImage[] = []
   ) =>
     invoke<void>("send_message", {
       chatId,
       content,
       autoApproveEdits,
+      images,
     }),
   readAttachedFile: (workspace: string, path: string) =>
     invoke<AttachedFile>("read_attached_file", { workspace, path }),
@@ -58,6 +61,8 @@ export const api = {
     invoke<string[]>("suggest_files", { workspace, query }),
   getProjectRules: (workspace: string) =>
     invoke<ProjectRules | null>("get_project_rules", { workspace }),
+  prepareImage: (data: string) => invoke<ChatImage>("prepare_image", { data }),
+  getImage: (id: number) => invoke<ChatImage>("get_image", { id }),
   listTaskChanges: (chatId: string) =>
     invoke<TaskChanges[]>("list_task_changes", { chatId }),
   getTaskDiff: (taskId: string, path: string) =>

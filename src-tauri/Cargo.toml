@@ -26,7 +26,9 @@ async-trait = "0.1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
 ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 walkdir = "2"
 tempfile = "3"
 tokio-util = "0.7"
@@ -34,3 +36,13 @@ tokio-util = "0.7"
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-updater = "2"
 windows-sys = { version = "0.61", features = ["Win32_System_JobObjects", "Win32_Security"] }
+
+# Без оптимизации вставка большого скриншота в `tauri dev` занимает секунды.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3

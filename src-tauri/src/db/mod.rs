@@ -1,9 +1,10 @@
 use crate::context::{Options, Usage};
+use crate::images::Image;
 use crate::tools::fs::Change;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -60,6 +61,8 @@ pub struct StoredMessage {
     pub tool_call_id: Option<String>,
     pub tool_name: Option<String>,
     pub created_at: String,
+    /// Номера изображений. Само содержимое интерфейс запрашивает отдельно.
+    pub image_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +105,15 @@ pub struct FileChangeSummary {
     pub path: String,
     pub created: bool,
     pub reverted: bool,
+}
+
+fn image_from_row(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Image> {
+    Ok(Image {
+        media_type: row.get(first)?,
+        data: row.get(first + 1)?,
+        width: row.get(first + 2)?,
+        height: row.get(first + 3)?,
+    })
 }
 
 fn from_json<T: serde::de::DeserializeOwned + Default>(
@@ -172,6 +184,17 @@ impl Database {
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                message_id TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                data TEXT NOT NULL,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS images_message ON images(message_id);
 
             CREATE TABLE IF NOT EXISTS file_changes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -532,6 +555,23 @@ impl Database {
 
     pub fn get_chat_messages(&self, chat_id: &str) -> Result<Vec<StoredMessage>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut image_ids: HashMap<String, Vec<i64>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT i.message_id, i.id FROM images i
+                     JOIN messages m ON m.id = i.message_id
+                     WHERE m.chat_id = ?1 ORDER BY i.id",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![chat_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (message, id): (String, i64) = row.map_err(|e| e.to_string())?;
+                image_ids.entry(message).or_default().push(id);
+            }
+        }
         let mut stmt = conn
             .prepare(
                 "SELECT id, chat_id, role, content, tool_calls_json, tool_call_id, tool_name, created_at
@@ -541,8 +581,10 @@ impl Database {
 
         let rows = stmt
             .query_map(params![chat_id], |row| {
+                let id: String = row.get(0)?;
                 Ok(StoredMessage {
-                    id: row.get(0)?,
+                    image_ids: image_ids.remove(&id).unwrap_or_default(),
+                    id,
                     chat_id: row.get(1)?,
                     role: row.get(2)?,
                     content: row.get(3)?,
@@ -596,7 +638,61 @@ impl Database {
             tool_call_id: tool_call_id.map(|s| s.to_string()),
             tool_name: tool_name.map(|s| s.to_string()),
             created_at: now,
+            image_ids: Vec::new(),
         })
+    }
+
+    pub fn add_images(&self, message_id: &str, images: &[Image]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for image in images {
+            tx.execute(
+                "INSERT INTO images (message_id, media_type, data, width, height)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    message_id,
+                    image.media_type,
+                    image.data,
+                    image.width,
+                    image.height
+                ],
+            )
+            .map_err(|e| format!("Не удалось сохранить изображение: {e}"))?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn get_image(&self, id: i64) -> Result<Image, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT media_type, data, width, height FROM images WHERE id = ?1",
+            params![id],
+            |row| image_from_row(row, 0),
+        )
+        .map_err(|e| format!("Изображение не найдено: {e}"))
+    }
+
+    /// Изображения чата по номерам сообщений.
+    pub fn chat_images(&self, chat_id: &str) -> Result<HashMap<String, Vec<Image>>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT i.message_id, i.media_type, i.data, i.width, i.height FROM images i
+                 JOIN messages m ON m.id = i.message_id
+                 WHERE m.chat_id = ?1 ORDER BY i.id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![chat_id], |row| {
+                Ok((row.get::<_, String>(0)?, image_from_row(row, 1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut images: HashMap<String, Vec<Image>> = HashMap::new();
+        for row in rows {
+            let (message, image) = row.map_err(|e| e.to_string())?;
+            images.entry(message).or_default().push(image);
+        }
+        Ok(images)
     }
 
     /// Записывает правку до изменения файла, чтобы сбой не оставил её без возможности отката.
@@ -813,4 +909,31 @@ fn migrate_and_reopen_legacy_profile_and_chat() {
     db.compact("chat", true).unwrap();
     assert_eq!(db.list_chats().unwrap()[0].compact_before, 0);
     assert_eq!(db.get_chat_messages("chat").unwrap()[0].content, "Привет");
+}
+
+#[test]
+fn images_follow_their_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("jesse.db")).unwrap();
+    let chat = db.create_chat(None, None).unwrap().id;
+    let message = db
+        .add_message(&chat, "user", "", None, None, None)
+        .unwrap()
+        .id;
+    let image = |data: &str| Image {
+        media_type: "image/png".into(),
+        data: data.into(),
+        width: 1,
+        height: 2,
+    };
+    db.add_images(&message, &[image("a"), image("b")]).unwrap();
+    let ids = db.get_chat_messages(&chat).unwrap()[0].image_ids.clone();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(db.get_image(ids[1]).unwrap(), image("b"));
+    assert_eq!(
+        db.chat_images(&chat).unwrap()[&message],
+        [image("a"), image("b")]
+    );
+    db.delete_chat(&chat).unwrap();
+    assert!(db.get_image(ids[0]).is_err());
 }

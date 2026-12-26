@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::db::Database;
+use crate::images::Image;
 use crate::providers::{create_provider, ChatMessage, StreamChunk, ToolCallRequest};
 use crate::tools::mcp::McpManager;
 use crate::tools::{
@@ -15,6 +16,8 @@ use crate::tools::{
 };
 
 const MAX_TOOL_ITERATIONS: usize = 12;
+const SKIPPED_IMAGE_NOTE: &str =
+    "\n[Изображения из этого сообщения не переданы: в профиле модели они отключены.]";
 const REVERTED_NOTE: &str =
     "\n[Пользователь позже откатил эту правку. Прочитайте файл заново, прежде чем его менять.]";
 
@@ -82,6 +85,7 @@ pub async fn run_chat_turn(
     state: Arc<AppState>,
     chat_id: String,
     user_text: String,
+    images: Vec<Image>,
     auto_approve_edits: bool,
     cancel: CancellationToken,
 ) {
@@ -90,6 +94,7 @@ pub async fn run_chat_turn(
         &state,
         &chat_id,
         &user_text,
+        &images,
         auto_approve_edits,
         &cancel,
     )
@@ -121,6 +126,7 @@ async fn run_chat_turn_inner(
     state: &Arc<AppState>,
     chat_id: &str,
     user_text: &str,
+    images: &[Image],
     auto_approve_edits: bool,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
@@ -144,8 +150,14 @@ async fn run_chat_turn_inner(
         .db
         .add_message(chat_id, "user", user_text, None, None, None)?
         .id;
+    state.db.add_images(&task_id, images)?;
 
     let short_title: String = user_text.trim().chars().take(48).collect();
+    let short_title = if short_title.is_empty() && !images.is_empty() {
+        "Изображение".to_owned()
+    } else {
+        short_title
+    };
     if !short_title.is_empty() {
         let _ = state.db.update_chat_title_if_default(chat_id, &short_title);
     }
@@ -170,6 +182,7 @@ async fn run_chat_turn_inner(
             .push_str("\n\nРабочая папка не выбрана. Файловые инструменты и терминал недоступны.");
     }
 
+    let chat_images = state.db.chat_images(chat_id)?;
     for iteration in 0..MAX_TOOL_ITERATIONS {
         if cancel.is_cancelled() {
             break;
@@ -183,6 +196,11 @@ async fn run_chat_turn_inner(
                 if reverted.contains(&m.id) {
                     m.content.push_str(REVERTED_NOTE);
                 }
+                let mut images = chat_images.get(&m.id).cloned().unwrap_or_default();
+                if !images.is_empty() && !profile.options.images {
+                    images.clear();
+                    m.content.push_str(SKIPPED_IMAGE_NOTE);
+                }
                 let tcs = m
                     .tool_calls_json
                     .as_deref()
@@ -193,6 +211,7 @@ async fn run_chat_turn_inner(
                     tool_calls: tcs,
                     tool_call_id: m.tool_call_id,
                     tool_name: m.tool_name,
+                    images,
                 }
             })
             .collect();

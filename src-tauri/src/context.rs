@@ -12,6 +12,8 @@ pub struct Options {
     pub timeout: u64,
     pub request_usage: bool,
     pub prompt: String,
+    /// Модель принимает изображения.
+    pub images: bool,
 }
 
 impl Default for Options {
@@ -25,6 +27,7 @@ impl Default for Options {
             timeout: 120,
             request_usage: false,
             prompt: String::new(),
+            images: true,
         }
     }
 }
@@ -127,6 +130,7 @@ fn message_size(msg: &ChatMessage) -> u64 {
             estimate(&serde_json::to_string(calls).unwrap_or_default())
         })
         + msg.tool_call_id.as_deref().map_or(0, estimate)
+        + msg.images.iter().map(|i| i.tokens()).sum::<u64>()
 }
 
 #[cfg(test)]
@@ -139,6 +143,7 @@ mod tests {
             tool_calls: None,
             tool_call_id: None,
             tool_name: None,
+            images: Vec::new(),
         }
     }
 

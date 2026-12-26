@@ -15,6 +15,7 @@ import {
 import type {
   ApprovalRequest,
   AttachedFile,
+  ChatImage,
   ChatSummary,
   ModelProfile,
   StoredMessage,
@@ -25,6 +26,7 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalCard } from "./ApprovalCard";
 import { JesseLogo } from "./JesseLogo";
 import { FileMentions, useFileMentions } from "./FileMentions";
+import { MessageImages, imageSource, readImage } from "./MessageImages";
 import { RulesBadge } from "./RulesBadge";
 import { TaskChangesCard } from "./TaskChangesCard";
 
@@ -37,7 +39,11 @@ interface ChatViewProps {
   errorText: string | null;
   activeProfile: ModelProfile | null;
   workspacePath: string | null;
-  onSendMessage: (text: string, attachments: AttachedFile[]) => void;
+  onSendMessage: (
+    text: string,
+    attachments: AttachedFile[],
+    images?: ChatImage[]
+  ) => void;
   onCancel: () => void;
   onRespondApproval: (approvalId: string, approved: boolean) => void;
   onOpenSettings: (tab?: "profiles" | "mcp" | "general") => void;
@@ -194,6 +200,8 @@ const GenericToolCard: React.FC<{ msg: StoredMessage }> = ({ msg }) => {
   );
 };
 
+const MAX_IMAGES = 10;
+
 export const ChatView: React.FC<ChatViewProps> = ({
   chat,
   messages,
@@ -210,6 +218,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
+  const [images, setImages] = useState<ChatImage[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [taskChanges, setTaskChanges] = useState<TaskChanges[]>([]);
   const [attaching, setAttaching] = useState(0);
@@ -276,6 +285,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const handlePaste = async (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData.files).filter((f) =>
+      f.type.startsWith("image/")
+    );
+    // Word и Excel кладут в буфер и текст, и его картинку. Тогда нужен текст.
+    if (files.length === 0 || e.clipboardData.getData("text/plain")) return;
+    e.preventDefault();
+    setAttachError(null);
+    if (activeProfile && !activeProfile.options.images) {
+      setAttachError("В профиле этой модели изображения отключены.");
+      return;
+    }
+    if (images.length + files.length > MAX_IMAGES) {
+      setAttachError(`К сообщению можно добавить до ${MAX_IMAGES} изображений.`);
+      return;
+    }
+    setAttaching((n) => n + 1);
+    try {
+      for (const file of files) {
+        const image = await api.prepareImage(await readImage(file));
+        setImages((prev) => [...prev, image]);
+      }
+    } catch (err) {
+      setAttachError(String(err));
+    } finally {
+      setAttaching((n) => n - 1);
+    }
+  };
+
   const mentions = useFileMentions({
     input,
     setInput,
@@ -306,15 +344,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  const isEmpty = !input.trim() && attachments.length === 0 && images.length === 0;
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = input.trim();
-    if ((!trimmed && attachments.length === 0) || isGenerating || attaching > 0) return;
+    if (isEmpty || isGenerating || attaching > 0) return;
     const currentAttachments = [...attachments];
     setInput("");
     setAttachments([]);
+    setImages([]);
     setAttachError(null);
-    onSendMessage(trimmed, currentAttachments);
+    onSendMessage(trimmed, currentAttachments, images);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -397,6 +437,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     <div className="whitespace-pre-wrap break-words">
                       {msg.content}
                     </div>
+                    <MessageImages message={msg} />
                   </div>
                 );
               }
@@ -481,6 +522,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
+          {images.length > 0 && (
+            <div className="flex flex-wrap gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
+              {images.map((image, index) => (
+                <div key={index} className="relative">
+                  <img
+                    src={imageSource(image)}
+                    alt={`Изображение ${index + 1}`}
+                    className="h-16 max-w-40 rounded-[4px] border border-[var(--border-subtle)] object-contain"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Убрать изображение ${index + 1}`}
+                    onClick={() => setImages((prev) => prev.filter((_, i) => i !== index))}
+                    className="absolute -right-1.5 -top-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0.5 text-[var(--text-secondary)] hover:text-[var(--danger)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {attachError && (
             <div className="border-b border-[var(--border-subtle)] bg-[var(--danger-bg)] px-3 py-1.5 text-xs text-[var(--danger)]">
               {attachError}
@@ -496,6 +559,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
             onSelect={mentions.trackCaret}
             onBlur={mentions.close}
+            onPaste={handlePaste}
             onKeyDown={handleKeyDown}
             {...mentions.inputProps}
             rows={2}
@@ -538,7 +602,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               ) : (
                 <button
                   type="submit"
-                  disabled={attaching > 0 || (!input.trim() && attachments.length === 0)}
+                  disabled={attaching > 0 || isEmpty}
                   className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-foreground)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Send className="h-3.5 w-3.5" />
