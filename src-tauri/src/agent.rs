@@ -7,7 +7,8 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::db::Database;
+use crate::db::{Database, StoredMessage};
+use crate::errors::{self, ErrorView};
 use crate::images::Image;
 use crate::providers::{create_provider, ChatMessage, StreamChunk, ToolCallRequest};
 use crate::tools::mcp::McpManager;
@@ -79,14 +80,15 @@ struct ChatDoneEvent {
 #[serde(rename_all = "camelCase")]
 struct ChatErrorEvent {
     chat_id: String,
-    error: String,
+    error: ErrorView,
 }
 
+/// Выполняет запрос. Без `user_text` повторяет последний запрос, который прервала ошибка.
 pub async fn run_chat_turn(
     app: AppHandle,
     state: Arc<AppState>,
     chat_id: String,
-    user_text: String,
+    user_text: Option<String>,
     images: Vec<Image>,
     auto_approve_edits: bool,
     cancel: CancellationToken,
@@ -95,7 +97,7 @@ pub async fn run_chat_turn(
         &app,
         &state,
         &chat_id,
-        &user_text,
+        user_text.as_deref(),
         &images,
         auto_approve_edits,
         &cancel,
@@ -112,51 +114,42 @@ pub async fn run_chat_turn(
             let _ = app.emit("chat:done", ChatDoneEvent { chat_id });
         }
         Err(err) => {
+            let profile = state.db.get_active_profile().ok().flatten();
+            let service = profile.map_or_else(|| "Модель".to_string(), |p| p.name);
             let _ = app.emit(
                 "chat:error",
                 ChatErrorEvent {
                     chat_id,
-                    error: err,
+                    error: errors::describe(&err, &service),
                 },
             );
         }
     }
 }
 
-async fn run_chat_turn_inner(
-    app: &AppHandle,
-    state: &Arc<AppState>,
+/// Сообщение пользователя, на которое ещё нет ответа.
+fn unanswered_task(messages: &[StoredMessage]) -> Result<String, String> {
+    match messages.last() {
+        Some(last) if last.role != "assistant" => messages
+            .iter()
+            .rfind(|m| m.role == "user")
+            .map(|m| m.id.clone()),
+        _ => None,
+    }
+    .ok_or_else(|| "Повторять нечего: на последнее сообщение уже есть ответ".into())
+}
+
+/// Сохраняет сообщение пользователя и называет по нему новый чат.
+fn save_request(
+    db: &Database,
     chat_id: &str,
     user_text: &str,
     images: &[Image],
-    auto_approve_edits: bool,
-    cancel: &CancellationToken,
-) -> Result<(), String> {
-    if matches!(user_text.trim(), "/compact" | "/restore") {
-        return state.db.compact(chat_id, user_text.trim() == "/restore");
-    }
-    let profile = state.db.get_active_profile()?.ok_or_else(|| {
-        "Не выбран активный профиль модели. Откройте Настройки → Профили моделей.".to_string()
-    })?;
-
-    if profile.key_error {
-        return Err(KEY_ERROR.into());
-    }
-
-    let chat = state
-        .db
-        .get_chat(chat_id)?
-        .ok_or_else(|| "Чат не найден".to_string())?;
-
-    let mut usage = chat.usage;
-    let settings = state.db.get_settings()?;
-
-    // Save user message & auto-title
-    let task_id = state
-        .db
+) -> Result<String, String> {
+    let task_id = db
         .add_message(chat_id, "user", user_text, None, None, None)?
         .id;
-    state.db.add_images(&task_id, images)?;
+    db.add_images(&task_id, images)?;
 
     let short_title: String = user_text.trim().chars().take(48).collect();
     let short_title = if short_title.is_empty() && !images.is_empty() {
@@ -165,8 +158,44 @@ async fn run_chat_turn_inner(
         short_title
     };
     if !short_title.is_empty() {
-        let _ = state.db.update_chat_title_if_default(chat_id, &short_title);
+        let _ = db.update_chat_title_if_default(chat_id, &short_title);
     }
+    Ok(task_id)
+}
+
+async fn run_chat_turn_inner(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    chat_id: &str,
+    user_text: Option<&str>,
+    images: &[Image],
+    auto_approve_edits: bool,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    if let Some(command @ ("/compact" | "/restore")) = user_text.map(str::trim) {
+        return state.db.compact(chat_id, command == "/restore");
+    }
+    let chat = state
+        .db
+        .get_chat(chat_id)?
+        .ok_or_else(|| "Чат не найден".to_string())?;
+
+    // Сообщение сохраняем до проверки профиля: после ошибки его можно повторить.
+    let task_id = match user_text {
+        Some(text) => save_request(&state.db, chat_id, text, images)?,
+        None => unanswered_task(&state.db.get_chat_messages(chat_id)?)?,
+    };
+
+    let profile = state.db.get_active_profile()?.ok_or_else(|| {
+        "Не выбран активный профиль модели. Откройте Настройки → Профили моделей.".to_string()
+    })?;
+
+    if profile.key_error {
+        return Err(KEY_ERROR.into());
+    }
+
+    let mut usage = chat.usage;
+    let settings = state.db.get_settings()?;
 
     let provider = create_provider(&profile, &state.chatgpt)?;
     let workspace = chat.workspace_path.as_deref();
@@ -476,4 +505,27 @@ async fn run_chat_turn_inner(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_request_can_be_repeated_without_a_new_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("test.db")).unwrap();
+        let chat = db.create_chat(None, None).unwrap().id;
+        let task = save_request(&db, &chat, "Проверь тесты", &[]).unwrap();
+        let find = || unanswered_task(&db.get_chat_messages(&chat).unwrap());
+        assert_eq!(find().unwrap(), task);
+
+        // Ошибка после вызова инструмента: задача остаётся той же.
+        let add = |role, text| db.add_message(&chat, role, text, None, None, None).unwrap();
+        add("assistant", "Смотрю");
+        assert!(find().is_err());
+        add("tool", "Готово");
+        assert_eq!(find().unwrap(), task);
+        assert_eq!(db.list_chats().unwrap()[0].title, "Проверь тесты");
+    }
 }

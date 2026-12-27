@@ -22,6 +22,9 @@ interface SidebarProps {
   sessions: Record<string, { isGenerating: boolean; pendingApprovals: unknown[] }>;
   onSelectChat: (id: string) => void;
   onDeleteChat: (id: string) => void;
+  /** Сколько чатов ещё можно вернуть. */
+  deletedCount: number;
+  onRestoreChats: () => void;
   onPickWorkspace: () => void;
   onToggleTheme: () => void;
   onOpenSettings: (tab?: "profiles" | "mcp" | "general") => void;
@@ -78,6 +81,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   sessions,
   onSelectChat,
   onDeleteChat,
+  deletedCount,
+  onRestoreChats,
   onPickWorkspace,
   onToggleTheme,
   onOpenSettings,
@@ -170,7 +175,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           onClick={() => onDeleteChat(chat.id)}
                           disabled={sessions[chat.id]?.isGenerating}
                           title={sessions[chat.id]?.isGenerating ? "Сначала остановите генерацию" : "Удалить чат"}
-                          className="ml-1 rounded-[4px] p-1 text-[var(--text-muted)] opacity-0 hover:bg-[var(--danger-bg)] hover:text-[var(--danger)] group-hover:opacity-100"
+                          className="ml-1 rounded-[4px] p-1 text-[var(--text-muted)] opacity-0 hover:bg-[var(--danger-bg)] hover:text-[var(--danger)] group-hover:opacity-100 focus-visible:opacity-100"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -183,6 +188,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
       </div>
+
+      {deletedCount > 0 && (
+        <div
+          role="status"
+          className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs"
+        >
+          <span>{deletedCount === 1 ? "Чат удалён" : `Удалено чатов: ${deletedCount}`}</span>
+          <button
+            type="button"
+            onClick={onRestoreChats}
+            className="font-medium text-[var(--accent)] hover:underline"
+          >
+            Вернуть
+          </button>
+        </div>
+      )}
 
       {/* Bottom pinned footer */}
       <div className="space-y-2 border-t border-[var(--border-subtle)] p-3">

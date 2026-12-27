@@ -23,13 +23,15 @@
 - `secrets.rs` — шифрование API-ключей через DPAPI. Старые ключи шифруются в `db::protect_saved_keys` при открытии базы.
 - `chatgpt.rs` и `providers/chatgpt.rs` — вход через ChatGPT (OAuth с PKCE, регистрация при первом входе) и запросы по подписке через Responses API. [Документация OpenAI](https://developers.openai.com/siwc/token-sharing-open-source).
 - `undo.rs` — откат правок задачи по журналу `file_changes` в SQLite, построчное слияние на основе `similar`.
+- `errors.rs` — понятный текст для ошибок ответа модели. Команда `retry_message` продолжает прерванный запрос без нового сообщения в истории.
 - `updates.rs` — проверка версии, загрузка и проверка подписи обновления через Tauri.
 
 ### Frontend (`src/`)
 - Дизайн-система **Hazmat Amber** (`DESIGN.md`, `src/index.css`): тёмная тема по умолчанию (`#0E0F11` / `#F59E0B`), светлая через `html.light`.
 - `components/Titlebar.tsx` — кастомная безрамочная шапка (`40px`), логотип `Je` (`JesseLogo.tsx`), кнопка сайдбара (`Ctrl+B`), выбор профиля, переключатель «Автоправка», нативные кнопки окна.
 - `components/Sidebar.tsx` — поиск по чатам, группировка по датам (*Сегодня*, *Вчера*, *Ранее*), выбор Workspace, статус MCP.
-- `components/ChatView.tsx`, `ApprovalCard.tsx`, `DiffPreview.tsx`, `MarkdownRenderer.tsx`, `SettingsModal.tsx`.
+- `attachments.ts` — вложения в тексте сообщения: сборка для модели и разбор для плашек (`AttachedFiles.tsx`).
+- `components/ChatView.tsx`, `ActivityStatus.tsx`, `ErrorCard.tsx`, `ApprovalCard.tsx`, `DiffPreview.tsx`, `MarkdownRenderer.tsx`, `SettingsModal.tsx`.
 
 ---
 

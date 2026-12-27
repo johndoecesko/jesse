@@ -1,7 +1,7 @@
-import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  AlertCircle,
+  ArrowDown,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -17,11 +17,16 @@ import type {
   AttachedFile,
   ChatImage,
   ChatSummary,
+  ErrorView,
   ModelProfile,
   StoredMessage,
   TaskChanges,
 } from "../types";
 import { api } from "../api";
+import { splitAttachments } from "../attachments";
+import { ActivityStatus } from "./ActivityStatus";
+import { AttachedFiles } from "./AttachedFiles";
+import { ErrorCard } from "./ErrorCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalCard } from "./ApprovalCard";
 import { JesseLogo } from "./JesseLogo";
@@ -36,7 +41,8 @@ interface ChatViewProps {
   streamingText: string;
   isGenerating: boolean;
   pendingApprovals: ApprovalRequest[];
-  errorText: string | null;
+  activity: string;
+  error: ErrorView | null;
   activeProfile: ModelProfile | null;
   workspacePath: string | null;
   onSendMessage: (
@@ -44,6 +50,7 @@ interface ChatViewProps {
     attachments: AttachedFile[],
     images?: ChatImage[]
   ) => void;
+  onRetry: () => void;
   onCancel: () => void;
   onRespondApproval: (approvalId: string, approved: boolean) => void;
   onOpenSettings: (tab?: "profiles" | "mcp" | "general") => void;
@@ -202,35 +209,110 @@ const GenericToolCard: React.FC<{ msg: StoredMessage }> = ({ msg }) => {
 
 const MAX_IMAGES = 10;
 
+/** Неотправленное сообщение чата. */
+interface Draft {
+  input: string;
+  attachments: AttachedFile[];
+  images: ChatImage[];
+  attachError: string | null;
+  attaching: number;
+}
+
+const emptyDraft: Draft = {
+  input: "",
+  attachments: [],
+  images: [],
+  attachError: null,
+  attaching: 0,
+};
+
 export const ChatView: React.FC<ChatViewProps> = ({
   chat,
   messages,
   streamingText,
   isGenerating,
   pendingApprovals,
-  errorText,
+  activity,
+  error,
   activeProfile,
   workspacePath,
   onSendMessage,
+  onRetry,
   onCancel,
   onRespondApproval,
   onOpenSettings,
 }) => {
-  const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<AttachedFile[]>([]);
-  const [images, setImages] = useState<ChatImage[]>([]);
-  const [attachError, setAttachError] = useState<string | null>(null);
+  const chatId = chat?.id ?? null;
+  // У каждого чата свой черновик. Файл, который загрузился после перехода
+  // в другой чат, попадает туда, где его прикрепили.
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const draftId = chatId ?? "";
+  const { input, attachments, images, attachError, attaching } = drafts[draftId] ?? emptyDraft;
+  const updateDraft = useCallback(
+    (change: (draft: Draft) => Partial<Draft>) =>
+      setDrafts((prev) => {
+        const draft = prev[draftId] ?? emptyDraft;
+        return { ...prev, [draftId]: { ...draft, ...change(draft) } };
+      }),
+    [draftId]
+  );
+  const setInput = (value: string) => updateDraft(() => ({ input: value }));
+  const setAttachError = (value: string | null) => updateDraft(() => ({ attachError: value }));
   const [taskChanges, setTaskChanges] = useState<TaskChanges[]>([]);
-  const [attaching, setAttaching] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
 
+  // Лента следует за ответом, пока пользователь не прокрутил её вверх.
+  const feedRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const lastClick = useRef(0);
+  const [atBottom, setAtBottom] = useState(true);
+  const scrollToBottom = useCallback(() => {
+    const feed = feedRef.current;
+    if (feed) feed.scrollTop = feed.scrollHeight;
+    follow.current = true;
+    setAtBottom(true);
+  }, []);
+  const measureScroll = useCallback(() => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    follow.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+    setAtBottom(follow.current);
+  }, []);
+  const keepAtBottom = useCallback(() => {
+    if (follow.current) scrollToBottom();
+  }, [scrollToBottom]);
+
+  useLayoutEffect(scrollToBottom, [chatId, scrollToBottom]);
+  useLayoutEffect(keepAtBottom, [
+    keepAtBottom,
+    messages,
+    streamingText,
+    pendingApprovals,
+    error,
+    isGenerating,
+    taskChanges,
+  ]);
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, streamingText, pendingApprovals, errorText]);
+    const feed = feedRef.current;
+    const content = contentRef.current;
+    if (!feed || !content) return;
+    // Поле ввода выросло или окно изменилось: последнее сообщение остаётся на виду.
+    const feedObserver = new ResizeObserver(keepAtBottom);
+    feedObserver.observe(feed);
+    // Картинки догружаются позже текста. Но если пользователь сам раскрыл карточку,
+    // лента не должна убежать от неё вниз.
+    const contentObserver = new ResizeObserver(() =>
+      Date.now() - lastClick.current < 1000 ? measureScroll() : keepAtBottom()
+    );
+    contentObserver.observe(content);
+    return () => {
+      feedObserver.disconnect();
+      contentObserver.disconnect();
+    };
+  }, [keepAtBottom, measureScroll]);
 
   // Список обновляется вместе с сообщениями: после каждой правки и в конце ответа.
-  const chatId = chat?.id ?? null;
   const loadTaskChanges = useCallback(async () => {
     return chatId ? api.listTaskChanges(chatId).catch(() => []) : [];
   }, [chatId]);
@@ -268,20 +350,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [input]);
+  }, [input, draftId]);
 
   const attachFile = async (path: string) => {
     if (!workspacePath) return;
-    setAttaching((n) => n + 1);
+    updateDraft((d) => ({ attaching: d.attaching + 1 }));
     try {
       const file = await api.readAttachedFile(workspacePath, path);
-      setAttachments((prev) =>
-        prev.some((a) => a.path === file.path) ? prev : [...prev, file]
-      );
+      updateDraft(({ attachments: prev }) => ({
+        attachments: prev.some((a) => a.path === file.path) ? prev : [...prev, file],
+      }));
     } catch (err) {
       setAttachError(String(err));
     } finally {
-      setAttaching((n) => n - 1);
+      updateDraft((d) => ({ attaching: d.attaching - 1 }));
     }
   };
 
@@ -301,16 +383,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setAttachError(`К сообщению можно добавить до ${MAX_IMAGES} изображений.`);
       return;
     }
-    setAttaching((n) => n + 1);
+    updateDraft((d) => ({ attaching: d.attaching + 1 }));
     try {
       for (const file of files) {
         const image = await api.prepareImage(await readImage(file));
-        setImages((prev) => [...prev, image]);
+        updateDraft((d) => ({ images: [...d.images, image] }));
       }
     } catch (err) {
       setAttachError(String(err));
     } finally {
-      setAttaching((n) => n - 1);
+      updateDraft((d) => ({ attaching: d.attaching - 1 }));
     }
   };
 
@@ -349,12 +431,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     e.preventDefault();
     const trimmed = input.trim();
     if (isEmpty || isGenerating || attaching > 0) return;
-    const currentAttachments = [...attachments];
-    setInput("");
-    setAttachments([]);
-    setImages([]);
-    setAttachError(null);
-    onSendMessage(trimmed, currentAttachments, images);
+    updateDraft(() => emptyDraft);
+    scrollToBottom();
+    onSendMessage(trimmed, attachments, images);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -368,8 +447,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   return (
     <div className="flex flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
       {/* Message feed */}
-      <div className="flex-1 overflow-y-auto px-6 py-6">
-        <div className="mx-auto max-w-3xl space-y-4">
+      <div
+        ref={feedRef}
+        onScroll={measureScroll}
+        onClickCapture={() => {
+          lastClick.current = Date.now();
+        }}
+        className="flex-1 overflow-y-auto px-6 py-6"
+      >
+        <div ref={contentRef} className="mx-auto max-w-3xl space-y-4">
           {messages.length === 0 && !streamingText && (
             <div className="flex flex-col items-center justify-center py-24 text-center">
               <JesseLogo size={52} className="mb-4" />
@@ -429,14 +515,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }
 
               if (isUser) {
+                const { text, files } = splitAttachments(msg.content);
                 return (
                   <div
                  
                     className="rounded-[8px] border border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] px-4 py-3 text-[14px] text-[var(--text-primary)]"
                   >
-                    <div className="whitespace-pre-wrap break-words">
-                      {msg.content}
-                    </div>
+                    {text && <div className="whitespace-pre-wrap break-words">{text}</div>}
+                    <AttachedFiles files={files} />
                     <MessageImages message={msg} />
                   </div>
                 );
@@ -472,20 +558,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
             />
           ))}
 
-          {/* Error banner */}
-          {errorText && (
-            <div className="flex items-start gap-2.5 rounded-[8px] border border-[var(--danger)]/40 bg-[var(--danger-bg)] p-3.5 text-xs text-[var(--danger)]">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <div className="break-words">{errorText}</div>
-            </div>
-          )}
+          {isGenerating && pendingApprovals.length === 0 && <ActivityStatus label={activity} />}
 
-          <div ref={endRef} />
+          {error && (
+            <ErrorCard
+              error={error}
+              onRetry={onRetry}
+              onChangeModel={() => onOpenSettings("profiles")}
+            />
+          )}
         </div>
       </div>
 
       {/* Input Dock */}
-      <div className="px-6 pb-5 pt-2">
+      <div className="relative px-6 pb-5 pt-2">
+        {!atBottom && (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            className="absolute bottom-full left-1/2 mb-2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--text-muted)]"
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+            Вниз
+          </button>
+        )}
         {chat && (chat.usage?.requests > 0 || chat.compactBefore > 0) && (
           <UsageBar chat={chat} busy={isGenerating} send={onSendMessage} />
         )}
@@ -509,9 +605,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      setAttachments((prev) =>
-                        prev.filter((a) => a.path !== file.path)
-                      )
+                      updateDraft((d) => ({
+                        attachments: d.attachments.filter((a) => a.path !== file.path),
+                      }))
                     }
                     className="text-[var(--text-muted)] hover:text-[var(--danger)]"
                   >
@@ -534,7 +630,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     aria-label={`Убрать изображение ${index + 1}`}
-                    onClick={() => setImages((prev) => prev.filter((_, i) => i !== index))}
+                    onClick={() =>
+                      updateDraft((d) => ({ images: d.images.filter((_, i) => i !== index) }))
+                    }
                     className="absolute -right-1.5 -top-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0.5 text-[var(--text-secondary)] hover:text-[var(--danger)]"
                   >
                     <X className="h-3 w-3" />
@@ -610,7 +708,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <button
                   type="button"
                   onClick={onCancel}
-                  className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--danger)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                  className="inline-flex items-center gap-1.5 rounded-[6px] bg-[var(--danger)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-foreground)] hover:opacity-90"
                 >
                   <Square className="h-3 w-3 fill-current" />
                   <span>Стоп</span>

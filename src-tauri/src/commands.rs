@@ -190,16 +190,46 @@ pub async fn send_message(
             images::MAX_IMAGES
         ));
     }
+    start_turn(
+        app,
+        &state,
+        chat_id,
+        Some(content),
+        images,
+        auto_approve_edits,
+    )
+    .await
+}
+
+/// Повторяет последний запрос чата, который остановила ошибка.
+#[tauri::command]
+pub async fn retry_message(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    chat_id: String,
+    auto_approve_edits: Option<bool>,
+) -> Result<(), String> {
+    start_turn(app, &state, chat_id, None, Vec::new(), auto_approve_edits).await
+}
+
+async fn start_turn(
+    app: AppHandle,
+    state: &Arc<AppState>,
+    chat_id: String,
+    content: Option<String>,
+    images: Vec<Image>,
+    auto_approve_edits: Option<bool>,
+) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let mut active = state.active_cancel.lock().await;
     if active.contains_key(&chat_id) {
         return Err("В этом чате уже выполняется запрос.".into());
     }
     active.insert(chat_id.clone(), cancel.clone());
-    let state_arc = Arc::clone(&state);
+    let state = Arc::clone(state);
     let auto_edits = auto_approve_edits.unwrap_or(false);
     tokio::spawn(async move {
-        run_chat_turn(app, state_arc, chat_id, content, images, auto_edits, cancel).await;
+        run_chat_turn(app, state, chat_id, content, images, auto_edits, cancel).await;
     });
     Ok(())
 }

@@ -56,6 +56,8 @@ export const api = {
       autoApproveEdits,
       images,
     }),
+  retryMessage: (chatId: string, autoApproveEdits: boolean) =>
+    invoke<void>("retry_message", { chatId, autoApproveEdits }),
   readAttachedFile: (workspace: string, path: string) =>
     invoke<AttachedFile>("read_attached_file", { workspace, path }),
   suggestFiles: (workspace: string, query: string) =>

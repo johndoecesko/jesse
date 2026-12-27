@@ -4,6 +4,7 @@ mod agent;
 mod chatgpt;
 mod commands;
 mod db;
+mod errors;
 mod images;
 mod project;
 mod secrets;
@@ -70,6 +71,7 @@ pub fn run() {
             commands::update_chat_workspace,
             commands::get_chat_messages,
             commands::send_message,
+            commands::retry_message,
             commands::read_attached_file,
             commands::suggest_files,
             commands::get_project_rules,

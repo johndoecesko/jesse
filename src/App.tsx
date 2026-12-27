@@ -1,5 +1,5 @@
 import { Updates } from "./components/Updates";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
@@ -12,37 +12,55 @@ import type {
   ChatErrorEvent,
   ChatImage,
   ChatSummary,
+  ErrorView,
   McpServerStatus,
   ModelProfile,
   StoredMessage,
+  ToolCallEvent,
   ToolResultEvent,
 } from "./types";
 import { Titlebar } from "./components/Titlebar";
 import { Sidebar } from "./components/Sidebar";
 import { ChatView } from "./components/ChatView";
 import { SettingsModal } from "./components/SettingsModal";
+import { THINKING, describeToolCall } from "./components/ActivityStatus";
+import { joinAttachments } from "./attachments";
 
 type ChatState = {
   streamingText: string;
   isGenerating: boolean;
+  /** Что Jesse делает сейчас. */
+  activity: string;
   pendingApprovals: ApprovalRequest[];
-  errorText: string | null;
+  error: ErrorView | null;
 };
 
 const idle: ChatState = {
   streamingText: "",
   isGenerating: false,
+  activity: THINKING,
   pendingApprovals: [],
-  errorText: null,
+  error: null,
 };
+
+/** Сколько можно вернуть удалённый чат. */
+const DELETE_DELAY = 8000;
+
+const plainError = (err: unknown): ErrorView => ({ title: String(err), hint: null, details: null });
 
 export function App() {
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
-  const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [allChats, setChats] = useState<ChatSummary[]>([]);
+  // Удалённые чаты сначала скрываем. Из базы они исчезнут, когда пройдёт время на возврат.
+  const [deleted, setDeleted] = useState<{ ids: string[]; active: string | null } | null>(null);
+  const chats = useMemo(
+    () => (deleted ? allChats.filter((c) => !deleted.ids.includes(c.id)) : allChats),
+    [allChats, deleted]
+  );
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<StoredMessage[]>([]);
   const [sessions, setSessions] = useState<Record<string, ChatState>>({});
-  const { streamingText, isGenerating, pendingApprovals, errorText } =
+  const { streamingText, isGenerating, activity, pendingApprovals, error } =
     (activeChatId && sessions[activeChatId]) || idle;
   const updateChat = useCallback((id: string, change: (state: ChatState) => ChatState) => {
     setSessions(prev => ({ ...prev, [id]: change(prev[id] ?? idle) }));
@@ -155,9 +173,14 @@ export function App() {
           ...state, pendingApprovals: [...state.pendingApprovals, payload],
         }));
       }),
+      listen<ToolCallEvent>("chat:tool-call", ({ payload }) => {
+        if (mounted) updateChat(payload.chatId, state => ({
+          ...state, activity: describeToolCall(payload),
+        }));
+      }),
       listen<ToolResultEvent>("chat:tool-result", ({ payload }) => {
         if (!mounted) return;
-        updateChat(payload.chatId, state => ({ ...state, streamingText: "" }));
+        updateChat(payload.chatId, state => ({ ...state, streamingText: "", activity: THINKING }));
         void loadMessages(payload.chatId);
       }),
       listen<ChatDoneEvent>("chat:done", ({ payload }) => {
@@ -168,7 +191,7 @@ export function App() {
       }),
       listen<ChatErrorEvent>("chat:error", ({ payload }) => {
         if (!mounted) return;
-        updateChat(payload.chatId, () => ({ ...idle, errorText: payload.error }));
+        updateChat(payload.chatId, () => ({ ...idle, error: payload.error }));
         void loadMessages(payload.chatId);
         void loadChats();
       }),
@@ -190,23 +213,41 @@ export function App() {
 
   const handleDeleteChat = async (id: string) => {
     if (sessions[id]?.isGenerating) return;
-    await api.deleteChat(id);
-    setSessions(prev => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-    const updated = await loadChats();
-    if (selected.current === id) {
-      if (updated.length > 0) {
-        selectChat(updated[0].id);
-      } else {
-        const created = await api.createChat();
-        setChats([created]);
-        selectChat(created.id);
-      }
+    const wasActive = selected.current === id;
+    setDeleted((prev) => ({
+      ids: [...(prev?.ids ?? []), id],
+      active: wasActive ? id : (prev?.active ?? null),
+    }));
+    if (!wasActive) return;
+    const next = chats.find((c) => c.id !== id);
+    if (next) {
+      selectChat(next.id);
+    } else {
+      const created = await api.createChat();
+      setChats((prev) => [created, ...prev]);
+      selectChat(created.id);
     }
   };
+
+  const handleRestoreChats = () => {
+    setDeleted(null);
+    if (deleted?.active) selectChat(deleted.active);
+  };
+
+  // Новое удаление продлевает время: вернуть можно все чаты сразу.
+  useEffect(() => {
+    if (!deleted) return;
+    const timer = setTimeout(async () => {
+      // Чат, который удалить не удалось, снова появится в списке.
+      await Promise.allSettled(deleted.ids.map((id) => api.deleteChat(id)));
+      await loadChats();
+      setSessions((prev) =>
+        Object.fromEntries(Object.entries(prev).filter(([id]) => !deleted.ids.includes(id)))
+      );
+      setDeleted((now) => (now === deleted ? null : now));
+    }, DELETE_DELAY);
+    return () => clearTimeout(timer);
+  }, [deleted, loadChats]);
 
   const handlePickWorkspace = async () => {
     const selected = await open({
@@ -229,13 +270,7 @@ export function App() {
     ++historyRequest.current;
     updateChat(activeChatId, () => ({ ...idle, isGenerating: true }));
 
-    let fullPrompt = text;
-    if (attachments.length > 0) {
-      const filesBlock = attachments
-        .map((a) => `--- Файл: ${a.path} ---\n\`\`\`\n${a.content}\n\`\`\``)
-        .join("\n\n");
-      fullPrompt = text ? `${text}\n\n${filesBlock}` : filesBlock;
-    }
+    const fullPrompt = joinAttachments(text, attachments);
 
     const tempMsg: StoredMessage = {
       id: `temp-${Date.now()}`,
@@ -254,7 +289,17 @@ export function App() {
     try {
       await api.sendMessage(activeChatId, fullPrompt, autoApproveEdits, images);
     } catch (err) {
-      updateChat(activeChatId, () => ({ ...idle, errorText: String(err) }));
+      updateChat(activeChatId, () => ({ ...idle, error: plainError(err) }));
+    }
+  };
+
+  const handleRetry = async () => {
+    if (!activeChatId) return;
+    updateChat(activeChatId, () => ({ ...idle, isGenerating: true }));
+    try {
+      await api.retryMessage(activeChatId, autoApproveEdits);
+    } catch (err) {
+      updateChat(activeChatId, () => ({ ...idle, error: plainError(err) }));
     }
   };
 
@@ -322,6 +367,8 @@ export function App() {
           onSelectChat={selectChat}
           sessions={sessions}
           onDeleteChat={handleDeleteChat}
+          deletedCount={deleted?.ids.length ?? 0}
+          onRestoreChats={handleRestoreChats}
           onPickWorkspace={handlePickWorkspace}
           onToggleTheme={handleToggleTheme}
           onOpenSettings={handleOpenSettings}
@@ -332,11 +379,13 @@ export function App() {
           messages={messages}
           streamingText={streamingText}
           isGenerating={isGenerating}
+          activity={activity}
           pendingApprovals={pendingApprovals}
-          errorText={errorText}
+          error={error}
           activeProfile={activeProfile}
           workspacePath={activeChat?.workspacePath ?? null}
           onSendMessage={handleSendMessage}
+          onRetry={handleRetry}
           onCancel={() => activeChatId && void api.cancelGeneration(activeChatId)}
           onRespondApproval={handleRespondApproval}
           onOpenSettings={handleOpenSettings}

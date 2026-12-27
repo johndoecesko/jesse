@@ -107,9 +107,16 @@ export interface ChatDoneEvent {
   chatId: string;
 }
 
+export interface ErrorView {
+  title: string;
+  hint: string | null;
+  /** Исходный текст ошибки сервиса. */
+  details: string | null;
+}
+
 export interface ChatErrorEvent {
   chatId: string;
-  error: string;
+  error: ErrorView;
 }
 
 export interface ModelOptions {
