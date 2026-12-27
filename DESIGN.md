@@ -27,7 +27,7 @@
   /* Текст */
   --text-primary: #ECEEF2;
   --text-secondary: #8B929E;
-  --text-muted: #5C6370;
+  --text-muted: #858C98;
 
   /* Акцент: Hazmat Amber */
   --accent: #F59E0B;
@@ -39,7 +39,7 @@
   /* Статусы и Diff */
   --success: #22C55E;
   --success-bg: rgba(34, 197, 94, 0.12);
-  --danger: #EF4444;
+  --danger: #F87171;
   --danger-bg: rgba(239, 68, 68, 0.12);
 }
 
@@ -54,18 +54,18 @@ html.light {
 
   --text-primary: #141619;
   --text-secondary: #525B68;
-  --text-muted: #94A3B8;
+  --text-muted: #5F6B7A;
 
   /* В светлой теме янтарный чуть темнее для контраста */
-  --accent: #D97706;
-  --accent-hover: #B45309;
-  --accent-muted: rgba(217, 119, 6, 0.10);
-  --accent-border: rgba(217, 119, 6, 0.35);
+  --accent: #A84D08;
+  --accent-hover: #8A3F06;
+  --accent-muted: rgba(168, 77, 8, 0.10);
+  --accent-border: rgba(168, 77, 8, 0.35);
   --accent-foreground: #FFFFFF;
 
-  --success: #16A34A;
+  --success: #166534;
   --success-bg: rgba(22, 163, 74, 0.10);
-  --danger: #DC2626;
+  --danger: #B91C1C;
   --danger-bg: rgba(220, 38, 38, 0.10);
 }
 ```
@@ -73,7 +73,8 @@ html.light {
 ---
 
 ## 3. Типографика
-- **UI и текст чата:** `'Inter', 'Segoe UI Variable', system-ui, sans-serif`, базовый размер `14px`, `line-height: 1.6`.
+- **UI и текст чата:** `'Inter', 'Segoe UI Variable', system-ui, sans-serif`, базовый размер `14px` задан на `body`, `line-height: 1.6`. Размер на `html` не меняйте: от него зависят все размеры Tailwind в `rem`.
+- **Контраст:** основной и приглушённый текст, акцент и статусы дают не меньше 4.5:1 на своих фонах.
 - **Код, пути, diff, терминал:** `'JetBrains Mono', 'Cascadia Code', monospace`, размер `13px`, обязательно `font-variant-numeric: tabular-nums`.
 - **Заголовки разделов в сайдбаре:** `11px`, `uppercase`, `letter-spacing: 0.06em`, цвет `--text-muted`.
 
@@ -102,6 +103,9 @@ html.light {
 - **Поле ввода (Input Dock):** закреплено внизу, `max-w-3xl`, карточка `bg-surface` с `1px solid var(--border-strong)`. При фокусе рамка становится `var(--accent)`.
   - Многострочный `textarea` (авторост до 200px).
   - Нижняя строка внутри поля: слева — кнопка «Прикрепить файл из проекта» (прикреплённые файлы отображаются чипами над полем), справа — подсказка `Enter` и янтарная кнопка «Отправить» (во время стриминга меняется на красную кнопку «Стоп»).
+- **Статус работы:** пока Jesse отвечает, внизу ленты видно текущее действие и время.
+- **Ошибка:** понятный заголовок, что делать, кнопки «Повторить» и «Сменить модель». Исходный ответ сервиса скрыт в «Подробностях».
+- **Прокрутка:** лента следует за ответом, только если пользователь внизу. Иначе видна кнопка «Вниз».
 
 ---
 
